@@ -1,0 +1,718 @@
+package com.eazaz.ezexplorer
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.os.FileObserver
+import android.text.Editable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.LruCache
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
+
+val io = Executors.newCachedThreadPool { r -> Thread(r, "io").apply { isDaemon = true } }
+
+/** Ready-coloured drawings shared by all rows. */
+object Art {
+    private val map = HashMap<Long, Drawable>()
+    fun clear() = map.clear()
+    fun get(c: Context, res: Int, color: Int): Drawable = map.getOrPut(res.toLong() shl 32 or (color.toLong() and 0xFFFFFFFFL)) { c.icon(res, color) }
+    fun color(k: FileKind) = when (k) {
+        FileKind.PDF -> 0xFFB8392C; FileKind.IMAGE -> 0xFF8A5A00; FileKind.VIDEO -> 0xFF7A3F8F; FileKind.AUDIO -> 0xFFA02C5C
+        FileKind.ARCHIVE -> 0xFF3D5A99; FileKind.DOC -> 0xFF1F5FA8; FileKind.TEXT -> 0xFF4D6B63; FileKind.APK -> 0xFF2E7D46
+        else -> 0xFF70817B
+    }.toInt()
+    fun glyph(e: Entry): Int = if (Vols.all.none { it.first == e.dir }) 0 else when (e.name) {
+        "DCIM" -> R.drawable.ic_camera; "Download" -> R.drawable.ic_download; "Movies" -> R.drawable.ic_video
+        "Music", "Ringtones" -> R.drawable.ic_music; "Pictures" -> R.drawable.ic_image; "Documents" -> R.drawable.ic_doc
+        else -> 0
+    }
+}
+
+/** Draws a folder, a file type badge or a thumbnail. */
+class IconPainter(private val c: Context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val t = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+    private val m = Matrix()
+    private val r = RectF()
+    fun draw(cv: Canvas, e: Entry, b: Bitmap?, x: Float, y: Float, w: Float, h: Float, corner: Float) {
+        if (b != null) {
+            val apk = Kinds.of(false, e.name) == FileKind.APK
+            val bw = if (apk) h else w
+            r.set(x + (w - bw) / 2, y, x + (w + bw) / 2, y + h)
+            val k = maxOf(r.width() / b.width, r.height() / b.height)
+            m.setScale(k, k); m.postTranslate(r.centerX() - b.width * k / 2, r.centerY() - b.height * k / 2)
+            p.shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(m) }
+            cv.drawRoundRect(r, corner, corner, p); p.shader = null
+            if (Kinds.of(false, e.name) == FileKind.VIDEO) {
+                p.color = 0x99000000.toInt(); cv.drawCircle(r.centerX(), r.centerY(), h * .2f, p)
+                val d = Art.get(c, R.drawable.ic_right, Color.WHITE); val s = (h * .15f).toInt()
+                d.setBounds(r.centerX().toInt() - s, r.centerY().toInt() - s, r.centerX().toInt() + s, r.centerY().toInt() + s); d.draw(cv)
+            }
+            return
+        }
+        val hh = minOf(h, c.dp(44).toFloat()); val ww = hh * 48 / 41
+        val l = (x + (w - ww) / 2).toInt(); val tp = (y + (h - hh) / 2).toInt()
+        val kind = Kinds.of(e.isDir, e.name)
+        val d = Art.get(c, if (e.isDir) R.drawable.shape_folder else R.drawable.shape_file, if (e.isDir) C.folder else Art.color(kind))
+        d.setBounds(l, tp, (l + ww).toInt(), (tp + hh).toInt()); d.draw(cv)
+        if (e.isDir) {
+            val g = Art.glyph(e)
+            if (g != 0) { val q = Art.get(c, g, C.glyph); val s = (hh * .2f).toInt(); val cx = (l + ww / 2).toInt(); val cy = (tp + hh * .56f).toInt(); q.setBounds(cx - s, cy - s, cx + s, cy + s); q.draw(cv) }
+        } else {
+            val s = e.ext.uppercase().take(4)
+            t.textSize = hh * if (s.length > 3) .2f else .24f
+            cv.drawText(s, l + ww * .48f, tp + hh * .5f, t)
+        }
+    }
+}
+
+/** One item. Everything is painted by hand in a single view, which keeps scrolling smooth. */
+@SuppressLint("ViewConstructor")
+class FileCell(c: Context) : View(c) {
+    companion object { const val GRID = 0; const val LIST = 1; const val SIZE = 2 }
+    private val art = IconPainter(c)
+    private val name = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val small = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+    private var e: Entry? = null
+    private var mode = GRID
+    private var choosing = false
+    private var on = false
+    private var bmp: Bitmap? = null
+    private var text: StaticLayout? = null
+    private var textW = 0
+    private var sub = ""
+    private var right = ""
+
+    fun bind(x: Entry, m: Int, choosing: Boolean, on: Boolean) {
+        val same = e === x && mode == m
+        if (mode != m) requestLayout()
+        e = x; mode = m; this.choosing = choosing; this.on = on
+        contentDescription = x.name; isSelected = on
+        if (!same) { text = null; bmp = null }
+        val sp = resources.displayMetrics.scaledDensity
+        name.textSize = (if (m == GRID) 13 else 15) * sp; name.color = C.text; small.textSize = 13 * sp; small.color = C.sub
+        right = if (m == SIZE) Fmt.size(x.size) else ""
+        sub = x.note ?: if (m == GRID) "" else listOf(Fmt.size(x.size), if (x.time > 0) date(x.time) else "").filter { it.isNotEmpty() }.joinToString("  ·  ")
+        if (Thumbs.wants(x)) {
+            val b = Thumbs.cached(x)
+            if (b != null) bmp = b
+            else if (!Thumbs.failed(x)) Thumbs.load(x, { e === x && isAttachedToWindow }) { if (e === x) { bmp = it; invalidate() } }
+        }
+        invalidate()
+    }
+    private fun date(t: Long) = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t))
+    fun mark(choosing: Boolean, on: Boolean) { if (this.choosing != choosing || this.on != on) { this.choosing = choosing; this.on = on; text = if (mode == GRID) text else null; isSelected = on; invalidate() } }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), context.dp(if (mode == GRID) 98 else 64))
+
+    private fun dot(cv: Canvas, cx: Float, cy: Float) {
+        val s = context.dp(12).toFloat()
+        p.style = Paint.Style.FILL; p.color = if (on) C.accent else C.card; cv.drawCircle(cx, cy, s, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = context.dp(2).toFloat(); p.color = if (on) C.card else C.sub; cv.drawCircle(cx, cy, s - p.strokeWidth / 2, p)
+        p.style = Paint.Style.FILL
+        if (on) { val d = Art.get(context, R.drawable.ic_check, C.onAccent); val k = context.dp(8); d.setBounds((cx - k).toInt(), (cy - k).toInt(), (cx + k).toInt(), (cy + k).toInt()); d.draw(cv) }
+    }
+
+    private fun fit(w: Int, lines: Int, align: Layout.Alignment): StaticLayout {
+        val t = text
+        if (t != null && textW == w) return t
+        textW = w
+        return StaticLayout.Builder.obtain(e!!.name, 0, e!!.name.length, name, w).setAlignment(align).setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).build().also { text = it }
+    }
+
+    override fun onDraw(cv: Canvas) {
+        val e = e ?: return
+        val d = resources.displayMetrics.density
+        val w = width.toFloat(); val h = height.toFloat()
+        if (on) { p.color = C.sel; r.set(d, d, w - d, h - d); cv.drawRoundRect(r, 12 * d, 12 * d, p) }
+        val layer = if (e.hidden) cv.saveLayerAlpha(0f, 0f, w, h, 130) else -1
+        if (mode == GRID) {
+            val iw = 56 * d; val ih = 50 * d; val x = (w - iw) / 2
+            art.draw(cv, e, bmp, x, 7 * d, iw, ih, 9 * d)
+            cv.save(); cv.translate(3 * d, 62 * d); fit((w - 6 * d).toInt(), 2, Layout.Alignment.ALIGN_CENTER).draw(cv); cv.restore()
+            if (layer >= 0) cv.restoreToCount(layer)
+            if (choosing) dot(cv, x + iw - 3 * d, 7 * d + ih - 6 * d)
+            return
+        }
+        art.draw(cv, e, bmp, 12 * d, 9 * d, 50 * d, 46 * d, 9 * d)
+        val end = w - (if (choosing) 48 else 14) * d
+        val x = 74 * d
+        val rw = if (right.isEmpty()) 0f else name.measureText(right) + 12 * d
+        cv.save(); cv.translate(x, 11 * d); fit((end - x - rw).toInt().coerceAtLeast(10), 1, Layout.Alignment.ALIGN_NORMAL).draw(cv); cv.restore()
+        if (mode == SIZE) {
+            cv.drawText(right, end - name.measureText(right), 11 * d - name.ascent(), name)
+            val sw = small.measureText(sub)
+            cv.drawText(sub, end - sw, 47 * d, small)
+            p.color = C.line; r.set(x, 40 * d, end - 90 * d, 46 * d); cv.drawRoundRect(r, 3 * d, 3 * d, p)
+            p.color = C.accent; r.right = r.left + maxOf(4 * d, r.width() * e.share.coerceIn(0f, 1f)); cv.drawRoundRect(r, 3 * d, 3 * d, p)
+        } else cv.drawText(TextUtils.ellipsize(sub, small, end - x, TextUtils.TruncateAt.START).toString(), x, 48 * d, small)
+        if (layer >= 0) cv.restoreToCount(layer)
+        if (choosing) dot(cv, w - 26 * d, h / 2)
+    }
+}
+
+/** Grid with "hold, then drag to select". While dragging, the list stays still unless the thumb is at the very top or bottom. */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+class FilesGrid(c: Context) : GridView(c) {
+    var onPass: ((Int) -> Unit)? = null
+    private var dragging = false
+    private var x0 = 0f; private var y0 = 0f; private var x = 0f; private var y = 0f
+    private val roll = object : Runnable {
+        override fun run() {
+            if (!dragging) return
+            val zone = context.dp(48)
+            val push = if (y < zone) y - zone else if (y > height - zone) y - (height - zone) else 0f
+            if (push != 0f) { scrollListBy((push.coerceIn(-zone.toFloat(), zone.toFloat()) / 5).toInt()); touch(x, y) }
+            postOnAnimation(this)
+        }
+    }
+    fun startDrag() { dragging = true; x0 = -1f; requestDisallowInterceptTouchEvent(true); parent?.requestDisallowInterceptTouchEvent(true); postOnAnimation(roll) }
+    private fun touch(px: Float, py: Float) { val p = pointToPosition(px.toInt(), py.toInt().coerceIn(1, height - 1)); if (p >= 0) onPass?.invoke(p) }
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (!dragging) { x = ev.x; y = ev.y; return super.onTouchEvent(ev) }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                x = ev.x; y = ev.y
+                if (x0 < 0) { x0 = x; y0 = y }
+                // A fast thumb can jump over items between two readings, so check the points in between too.
+                val n = (hypot(x - x0, y - y0) / context.dp(20)).toInt() + 1
+                for (i in 1..n) touch(x0 + (x - x0) * i / n, y0 + (y - y0) * i / n)
+                x0 = x; y0 = y
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = false; removeCallbacks(roll)
+                val c = MotionEvent.obtain(ev); c.action = MotionEvent.ACTION_CANCEL; super.onTouchEvent(c); c.recycle()
+            }
+        }
+        return true
+    }
+}
+
+abstract class Pane(val act: MainActivity) : LinearLayout(act) {
+    abstract val title: String
+    open fun shown() {}
+    open fun hidden() {}
+    open fun back() = false
+    open fun reload() {}
+}
+
+/** A window showing one place: a folder, search results, a category, the recycle bin or the storage analyzer. */
+@SuppressLint("ViewConstructor")
+class FolderPane(act: MainActivity, start: String) : Pane(act) {
+    companion object {
+        private val cache = object : LruCache<String, List<Entry>>(200_000) { override fun sizeOf(k: String, v: List<Entry>) = v.size + 1 }
+        fun forget() = cache.evictAll()
+        const val MAX = 20_000
+    }
+    var loc = start; private set
+    private val stack = ArrayList<String>()
+    private val place = HashMap<String, Int>()
+    var items: List<Entry> = emptyList(); private set
+    private val sel = HashSet<String>()
+    @Volatile private var token = 0
+    private var stamp = 0L
+    private var watch: FileObserver? = null
+    private val head = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val empty = act.label("", 15, false, C.sub).apply { gravity = Gravity.CENTER; setPadding(act.dp(32), 0, act.dp(32), 0) }
+    private val grid = FilesGrid(act)
+    private var counter: TextView? = null
+    private var query = ""
+    private var everywhere = true
+    private var typing: Runnable? = null
+
+    val isFolder get() = loc.startsWith("/")
+    val isBin get() = loc == "bin:"
+    val path get() = loc.substringAfter(':', loc)
+    val choosing get() = sel.isNotEmpty()
+    val count get() = sel.size
+    fun selected() = items.filter { it.path in sel }
+    override val title get() = when {
+        isFolder -> name(loc); isBin -> "Recycle bin"; loc == "big:" -> "Biggest files"; loc == "recent:" -> "Recent files"
+        loc.startsWith("size:") -> "Analyzer"; loc.startsWith("search:") -> "Search"; else -> path
+    }
+    private fun name(p: String) = Vols.all.firstOrNull { it.first == p }?.second?.replace("Internal storage", "Storage") ?: p.substringAfterLast('/')
+    private val mode get() = when {
+        loc.startsWith("size:") || loc == "big:" -> FileCell.SIZE
+        isBin || loc.startsWith("search:") || loc == "recent:" || Prefs.list -> FileCell.LIST
+        else -> FileCell.GRID
+    }
+
+    private val adapter = object : BaseAdapter() {
+        override fun getCount() = items.size
+        override fun getItem(i: Int) = items[i]
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
+            val v = old as? FileCell ?: FileCell(context)
+            val e = items[i]
+            v.bind(e, mode, choosing, e.path in sel)
+            return v
+        }
+    }
+
+    init {
+        orientation = VERTICAL; setBackgroundColor(C.card)
+        put(head, h = 44)
+        val f = FrameLayout(act)
+        grid.apply {
+            selector = act.press(null, 12); isFastScrollEnabled = true; clipToPadding = false; stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            setPadding(act.dp(6), 0, act.dp(6), act.dp(12)); adapter = this@FolderPane.adapter; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            setOnItemClickListener { _, _, i, _ -> items.getOrNull(i)?.let { tap(it) } }
+            setOnItemLongClickListener { _, v, i, _ ->
+                items.getOrNull(i)?.let { sel += it.path; v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); marks(); startDrag() }
+                true
+            }
+            onPass = { i -> items.getOrNull(i)?.let { if (sel.add(it.path)) marks() } }
+        }
+        f.addView(grid, FrameLayout.LayoutParams(FILL, FILL)); f.addView(empty, FrameLayout.LayoutParams(FILL, FILL))
+        put(f, h = 0, weight = 1f)
+        header(); load()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { super.onSizeChanged(w, h, ow, oh); post { columns() } }
+    private fun columns() {
+        val n = if (mode == FileCell.GRID) maxOf(3, (width - act.dp(12)) / act.dp(92)) else 1
+        if (grid.numColumns != n) grid.numColumns = n
+    }
+
+    // ---- moving around
+
+    fun go(to: String, remember: Boolean = true) {
+        if (to == loc) { load(); return }
+        if (remember) stack += loc
+        place[loc] = grid.firstVisiblePosition
+        loc = to; stamp = 0; sel.clear(); query = if (to.startsWith("search:")) query else ""
+        unwatch(); items = emptyList(); adapter.notifyDataSetChanged(); empty.text = ""
+        header(); columns(); load(); watch(); act.sync(); act.saveTabs()
+    }
+
+    override fun back(): Boolean {
+        if (choosing) { clear(); return true }
+        if (stack.isNotEmpty()) { go(stack.removeAt(stack.size - 1), false); return true }
+        if (isFolder && Vols.all.none { it.first == loc }) { File(loc).parent?.let { go(it, false); return true } }
+        return false
+    }
+
+    private fun tap(e: Entry) {
+        if (choosing) { if (!sel.remove(e.path)) sel += e.path; marks(); return }
+        when {
+            isBin -> { sel += e.path; marks() }
+            e.isDir -> go(if (loc.startsWith("size:")) "size:${e.path}" else e.path)
+            else -> Media.open(act, e.file, false)
+        }
+    }
+
+    // ---- selection
+
+    private fun marks() {
+        for (i in 0 until grid.childCount) (grid.getChildAt(i) as? FileCell)?.let { c -> items.getOrNull(grid.firstVisiblePosition + i)?.let { c.mark(choosing, it.path in sel) } }
+        act.sync()
+    }
+    fun clear() { sel.clear(); marks() }
+    fun all() { if (sel.size == items.size) sel.clear() else items.forEach { sel += it.path }; marks() }
+    fun range() {
+        val a = items.indexOfFirst { it.path in sel }; val b = items.indexOfLast { it.path in sel }
+        if (a == b) act.toast("Tick the first and the last item, then tap Range")
+        else { for (i in a..b) sel += items[i].path; marks() }
+    }
+    fun choose(l: List<Entry>) { sel.clear(); l.forEach { sel += it.path }; marks() }
+
+    // ---- header
+
+    private fun header() {
+        head.removeAllViews(); counter = null
+        if (loc.startsWith("search:")) { searchBar(); return }
+        head.setPadding(act.dp(12), 0, act.dp(4), 0)
+        val sc = HorizontalScrollView(act).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
+        val size = loc.startsWith("size:")
+        fun crumb(s: String, last: Boolean, to: String?) {
+            row.put(act.label(s, 14, last, if (last) C.text else C.sub).apply {
+                gravity = Gravity.CENTER_VERTICAL; setPadding(act.dp(4), 0, act.dp(4), 0)
+                if (to != null && !last) { background = act.press(null, 8); setOnClickListener { go(to) } }
+            }, WRAP, FILL)
+            if (!last) row.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_right, C.sub)) }, 14, 14)
+        }
+        if (isFolder || size) {
+            val root = Vols.of(path)?.first ?: "/"
+            val parts = path.removePrefix(root).split("/").filter { it.isNotEmpty() }
+            var p = root
+            crumb(name(root).ifEmpty { "/" }, parts.isEmpty(), if (size) "size:$p" else p)
+            parts.forEachIndexed { i, s -> p = "$p/$s"; crumb(s, i == parts.size - 1, if (size) "size:$p" else p) }
+        } else crumb(title, true, null)
+        counter = row.put(act.label("", 14, false, C.sub), WRAP, WRAP, l = 6, r = 6)
+        sc.addView(row, ViewGroup.LayoutParams(WRAP, FILL)); head.put(sc, 0, FILL, 1f); sc.post { sc.fullScroll(View.FOCUS_RIGHT) }
+        when {
+            size -> { head.put(act.pill("Biggest files", false) { go("big:") }, WRAP, 34, l = 6, r = 6) }
+            isBin -> head.put(act.pill("Empty bin", false) { act.emptyBin() }, WRAP, 34, l = 6, r = 6)
+            mode != FileCell.LIST || Prefs.list && !loc.startsWith("recent:") -> if (loc != "big:") {
+                if (isFolder) head.put(act.label(sortName(), 14, false, C.text).apply { gravity = Gravity.CENTER; background = act.press(null, 10); setPadding(act.dp(8), 0, act.dp(8), 0); setOnClickListener { act.sortBox(this@FolderPane) } }, WRAP, FILL)
+                head.put(act.iconButton(if (Prefs.list) R.drawable.ic_grid else R.drawable.ic_list, if (Prefs.list) "Grid view" else "List view") { toggleView() }, 44, 44)
+            }
+        }
+    }
+    private fun sortName(): String { val s = Prefs.sort(loc); return when (s.key) { SortKey.NAME -> if (s.desc) "Name Z–A" else "Name A–Z"; SortKey.DATE -> if (s.desc) "Newest" else "Oldest"; SortKey.SIZE -> if (s.desc) "Largest" else "Smallest"; SortKey.TYPE -> "Type" } }
+    fun toggleView() { Prefs.list = !Prefs.list; act.panes().forEach { it.layoutChanged() } }
+    fun layoutChanged() { val p = grid.firstVisiblePosition; header(); columns(); grid.adapter = adapter; grid.setSelection(p); showCount() }
+
+    private fun searchBar() {
+        head.setPadding(act.dp(12), 0, act.dp(8), 0)
+        val f = EditText(act).apply {
+            setText(query); hint = "Type a name"; textSize = 16f; setTextColor(C.text); setHintTextColor(C.sub); isSingleLine = true
+            background = act.round(C.soft, 12); setPadding(act.dp(12), 0, act.dp(12), 0); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        }
+        f.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable) { query = s.toString().trim(); typing?.let { main.removeCallbacks(it) }; typing = Runnable { sel.clear(); act.sync(); load() }.also { main.postDelayed(it, 220) } }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        head.put(f, 0, 38, 1f)
+        lateinit var pill: TextView
+        pill = act.pill(if (everywhere) "All storage" else "This folder", !everywhere) { everywhere = !everywhere; pill.text = if (everywhere) "All storage" else "This folder"; pill.lit(!everywhere); load() }
+        head.put(pill, WRAP, 38, l = 8)
+        if (query.isEmpty()) f.post { f.requestFocus(); (act.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(f, 0) }
+    }
+
+    // ---- loading
+
+    private fun show(l: List<Entry>, note: String = "This folder is empty") {
+        val first = items.isEmpty()
+        items = l
+        if (sel.isNotEmpty()) { val now = l.mapTo(HashSet()) { it.path }; sel.retainAll(now) }
+        adapter.notifyDataSetChanged()
+        empty.text = if (l.isEmpty()) note else ""
+        if (first) place.remove(loc)?.let { grid.setSelection(it) }
+        showCount(); act.sync()
+    }
+    private fun showCount() { counter?.text = if (loc.startsWith("size:")) Fmt.size(Sizes.dirs[path]?.bytes ?: 0) else Fmt.count(items.size) + if (items.size >= MAX && !isFolder) " (newest)" else "" }
+
+    /** The analyzer only refreshes while you're looking at it, because it may need a new scan. */
+    override fun reload() { if (isFolder || visibility == VISIBLE) load() }
+
+    fun load() {
+        val t = ++token
+        val here = loc
+        val hid = Prefs.hidden
+        fun post(l: List<Entry>, note: String = "This folder is empty") = main.post { if (t == token) show(l, note) }
+        when {
+            isFolder -> {
+                val key = "$here|$hid"
+                val old = items.ifEmpty { cache.get(key) ?: emptyList() }
+                if (items.isEmpty() && old.isNotEmpty()) show(old)
+                val s = Prefs.sort(here)
+                io.execute {
+                    try {
+                        val time = File(here).lastModified()
+                        val l = Lister.names(here, hid)
+                        if (old.isNotEmpty()) { val m = old.associateBy { it.name }; l.forEach { e -> m[e.name]?.let { o -> if (!e.known) { e.size = o.size; e.time = o.time } } } }
+                        val quick = s.key == SortKey.NAME || s.key == SortKey.TYPE
+                        if (quick) { Lister.sort(l, s); if (old.isEmpty()) post(l) }
+                        val dirs = l.count { it.isDir }
+                        Lister.statAll(l) { t != token }
+                        if (t != token) return@execute
+                        val done = if (quick && dirs == l.count { it.isDir }) l else ArrayList(l).also { Lister.sort(it, s) }
+                        cache.put(key, done)
+                        main.post { if (t == token) { stamp = time; show(done) } }
+                    } catch (e: Exception) {
+                        val android = here.contains("/Android/data") || here.contains("/Android/obb")
+                        post(emptyList(), if (android) "Android doesn't let apps open this folder" else e.message ?: "This folder can't be opened")
+                    }
+                }
+            }
+            loc.startsWith("size:") -> {
+                if (Sizes.root == null || !(path + "/").startsWith(Sizes.root + "/")) {
+                    empty.text = ""
+                    act.scan(Vols.of(path)?.first ?: path) { if (Sizes.root != null) load() else if (!back()) go(path, false) }
+                    return
+                }
+                io.execute {
+                    val l = try { Lister.names(path, true) } catch (e: Exception) { ArrayList() }
+                    Lister.statAll(l) { false }
+                    l.forEach { e -> if (e.isDir) Sizes.dirs[e.path].let { d -> e.size = d?.bytes ?: 0; e.note = Fmt.count(d?.files ?: 0, "file") } else e.note = e.ext.uppercase().ifEmpty { "File" } }
+                    l.sortByDescending { it.size }
+                    val top = maxOf(1L, l.firstOrNull()?.size ?: 1L)
+                    l.forEach { it.share = it.size.toFloat() / top }
+                    post(l)
+                }
+            }
+            loc == "big:" -> {
+                val l = Sizes.biggest.filter { Ops.exists(it.file) }
+                val top = maxOf(1L, l.firstOrNull()?.size ?: 1L)
+                l.forEach { it.share = it.size.toFloat() / top; it.note = it.ext.uppercase().ifEmpty { "File" } }
+                show(l, "Nothing here")
+            }
+            isBin -> io.execute {
+                val now = System.currentTimeMillis()
+                val l = Bin.list(Vols.roots()).map { i ->
+                    Entry(i.content.parent!!, i.content.name, i.content.isDirectory).apply { stat(); tag = i; note = "${where(File(i.from).parent ?: "")}  ·  ${Bin.daysLeft(i, MainActivity.BIN_DAYS, now)} days left" }
+                }
+                post(l, "The recycle bin is empty")
+            }
+            loc.startsWith("search:") -> search(t)
+            else -> {
+                if (items.isEmpty()) empty.text = "Loading…"
+                io.execute {
+                    val l = if (here == "recent:") Media.recent(act, 500).onEach { it.note = where(it.dir) + "  ·  " + Fmt.ago(it.time, System.currentTimeMillis()) }
+                    else Media.category(act, here.substringAfter(':'), MAX) { t != token }
+                    post(l, "Nothing found")
+                }
+            }
+        }
+    }
+    private fun where(d: String): String { val v = Vols.of(d) ?: return d; return (name(v.first) + d.removePrefix(v.first)).replace("/", " / ") }
+
+    private fun search(t: Int) {
+        val q = query
+        if (q.isEmpty()) { show(emptyList(), "Type part of a file or folder name"); return }
+        val roots = if (everywhere) Vols.all.map { it.first } else listOf(path)
+        val hid = Prefs.hidden
+        if (items.isEmpty()) empty.text = "Searching…"
+        io.execute {
+            val seen = HashSet<String>()
+            val out = ArrayList<Entry>()
+            fun add(e: Entry) { if (seen.add(e.path)) { if (!e.known || !Kinds.looksLikeFile(e.name)) e.stat(); e.note = where(e.dir); out += e } }
+            val like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            // First the phone's own index, which answers at once. Then look through the folders for anything it missed.
+            Media.find(act, "_data LIKE ? ESCAPE '\\'", arrayOf(like), 5000) { t != token }
+                .filter { e -> e.name.contains(q, true) && roots.any { e.path.startsWith("$it/") } }.take(1000).forEach { if (t == token && File(it.path).exists()) add(it) }
+            fun push(end: Boolean) { val l = ArrayList(out); Lister.sort(l, Sort()); main.post { if (t == token) show(l, if (end) "Nothing found" else "Searching…") } }
+            push(false)
+            var last = System.currentTimeMillis()
+            val todo = ArrayDeque(roots)
+            while (todo.isNotEmpty() && t == token && out.size < 2000) {
+                val d = todo.removeFirst()
+                val names = File(d).list() ?: continue
+                for (n in names) {
+                    if (n == Lister.BIN_DIR || !hid && n.startsWith(".")) continue
+                    val e = Entry(d, n, false)
+                    val hit = n.contains(q, true)
+                    if (hit) add(e)
+                    if (!Kinds.looksLikeFile(n)) { if (!e.known) e.stat(); if (e.isDir) todo.addLast(e.path) }
+                }
+                if (System.currentTimeMillis() - last > 400) { last = System.currentTimeMillis(); push(false) }
+            }
+            if (t == token) push(true)
+        }
+    }
+
+    // ---- noticing changes made by other apps
+
+    override fun shown() { if (isFolder && stamp != 0L) { val here = loc; io.execute { if (File(here).lastModified() != stamp) main.post { if (loc == here) load() } } } else if (!isFolder && !loc.startsWith("search:") && items.isNotEmpty() && !choosing) load(); watch() }
+    override fun hidden() = unwatch()
+    private val later = Runnable { if (isFolder) load() }
+    private fun unwatch() { watch?.stopWatching(); watch = null; main.removeCallbacks(later) }
+    private fun watch() {
+        if (!isFolder || watch != null) return
+        val what = FileObserver.CREATE or FileObserver.DELETE or FileObserver.MOVED_FROM or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE
+        @Suppress("DEPRECATION")
+        watch = object : FileObserver(loc, what) {
+            override fun onEvent(event: Int, p: String?) { if (p?.startsWith(Ops.TMP) != true) { main.removeCallbacks(later); main.postDelayed(later, 500) } }
+        }.apply { startWatching() }
+    }
+}
+
+/** Swipe left or right between windows. */
+@SuppressLint("ClickableViewAccessibility")
+class Pager(c: Context) : FrameLayout(c) {
+    var at = 0; private set
+    var onPage: ((Int) -> Unit)? = null
+    private var dx0 = 0f; private var dy0 = 0f; private var moving = false
+    private val slop = ViewConfiguration.get(c).scaledPagingTouchSlop
+    private var vel: VelocityTracker? = null
+
+    fun show(i: Int, smooth: Boolean) {
+        val from = at; at = i.coerceIn(0, childCount - 1)
+        val a = getChildAt(from); val b = getChildAt(at)
+        for (k in 0 until childCount) getChildAt(k).let { v -> v.animate().cancel(); if (v !== a && v !== b) v.visibility = INVISIBLE }
+        b.visibility = VISIBLE
+        if (!smooth || a === b || width == 0) { b.translationX = 0f; if (a !== b) a?.visibility = INVISIBLE }
+        else {
+            val dir = if (at > from) 1 else -1
+            if (b.translationX * dir <= 0f || abs(b.translationX) > width) b.translationX = (dir * width).toFloat()
+            b.animate().translationX(0f).setDuration(180).withEndAction(null).start()
+            a.animate().translationX((-dir * width).toFloat()).setDuration(180).withEndAction { if (getChildAt(at) !== a) a.visibility = INVISIBLE }.start()
+        }
+        onPage?.invoke(at)
+    }
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { dx0 = e.x; dy0 = e.y; moving = false }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = e.x - dx0; val dy = e.y - dy0
+                if (e.pointerCount == 1 && abs(dx) > slop && abs(dx) > 1.7f * abs(dy) && getChildAt(at + if (dx < 0) 1 else -1) != null) { moving = true; dx0 = e.x; vel = VelocityTracker.obtain(); return true }
+            }
+        }
+        return moving
+    }
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!moving) return super.onTouchEvent(e)
+        vel?.addMovement(e)
+        val dx = e.x - dx0
+        val me = getChildAt(at)
+        val next = getChildAt(at + if (dx < 0) 1 else -1)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                for (k in 0 until childCount) getChildAt(k).let { if (it !== me && it !== next) it.visibility = INVISIBLE }
+                me.translationX = if (next == null) dx / 4 else dx
+                next?.let { it.visibility = VISIBLE; it.translationX = dx + if (dx < 0) width else -width }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                moving = false
+                vel?.computeCurrentVelocity(1000); val v = vel?.xVelocity ?: 0f; vel?.recycle(); vel = null
+                val far = abs(dx) > width * .35f || abs(v) > context.dp(500) && v * dx > 0
+                if (next != null && far && e.actionMasked == MotionEvent.ACTION_UP) show(at + if (dx < 0) 1 else -1, true)
+                else {
+                    me.animate().translationX(0f).setDuration(150).start()
+                    next?.animate()?.translationX((if (dx < 0) width else -width).toFloat())?.setDuration(150)?.withEndAction { if (getChildAt(at) !== next) next.visibility = INVISIBLE }?.start()
+                }
+            }
+        }
+        return true
+    }
+}
+
+@SuppressLint("ViewConstructor")
+class HomePane(act: MainActivity) : Pane(act) {
+    companion object { val PANELS = listOf("storage" to "Internal storage", "categories" to "Categories", "tools" to "Tools", "bookmarks" to "Bookmarks", "recent" to "Recent files") }
+    override val title = "Home"
+    private val col = act.column().apply { setPadding(act.dp(16), act.dp(14), act.dp(16), act.dp(20)) }
+    private val recent = act.column()
+    private var last: List<Entry> = emptyList()
+
+    init {
+        orientation = VERTICAL; setBackgroundColor(C.bg)
+        put(ScrollView(act).apply { isVerticalScrollBarEnabled = false; addView(col) }, FILL, FILL)
+        reload()
+    }
+    override fun shown() = reload()
+
+    override fun reload() {
+        col.removeAllViews()
+        if (Prefs.panel("storage")) Vols.all.forEach { storage(it) }
+        if (Prefs.panel("categories")) strip(listOf(
+            Triple(R.drawable.ic_image, "Images") { act.open("cat:Images") }, Triple(R.drawable.ic_video, "Videos") { act.open("cat:Videos") },
+            Triple(R.drawable.ic_doc, "Docs") { act.open("cat:Docs") }, Triple(R.drawable.ic_music, "Music") { act.open("cat:Music") },
+            Triple(R.drawable.ic_apk, "APKs") { act.open("cat:APKs") }, Triple(R.drawable.ic_download, "Downloads") { act.open("${Vols.main}/Download") }))
+        if (Prefs.panel("tools")) strip(listOf(
+            Triple(R.drawable.ic_chart, "Analyzer") { act.open("size:${Vols.main}") }, Triple(R.drawable.ic_trash, "Recycle bin") { act.open("bin:") },
+            Triple(R.drawable.ic_search, "Search") { act.open("search:${Vols.main}") }))
+        if (Prefs.panel("bookmarks")) marks()
+        if (Prefs.panel("recent")) {
+            val h = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
+            h.put(act.label("Recent files", 16, true), 0, WRAP, 1f)
+            h.put(act.label("See all", 14, true, C.accent).apply { gravity = Gravity.CENTER; setPadding(act.dp(14), 0, act.dp(4), 0); setOnClickListener { act.open("recent:") } }, WRAP, 44)
+            col.put(h); (recent.parent as? ViewGroup)?.removeView(recent); col.put(recent)
+            tiles(last)
+            io.execute { val l = Media.recent(act, 6); main.post { if (l.map { it.path + it.time } != last.map { it.path + it.time }) { last = l; tiles(l) } } }
+        }
+        if (PANELS.none { Prefs.panel(it.first) }) col.put(act.label("All panels are hidden.\nTap the three dots to show them again.", 15, false, C.sub).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f) }, t = 120)
+    }
+
+    private fun storage(v: Pair<String, String>) {
+        val f = File(v.first); val total = f.totalSpace; val free = f.usableSpace; val part = if (total > 0) (total - free).toFloat() / total else 0f
+        val full = part > .9f
+        val c = act.column().apply { background = act.press(act.round(C.card, 18), 18); setPadding(act.dp(18), act.dp(15), act.dp(18), act.dp(15)); setOnClickListener { act.open(v.first) } }
+        val top = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.put(act.label(v.second, 15, true), 0, WRAP, 1f); top.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_right, C.sub)) }, 20, 20)
+        c.put(top); c.put(act.label("${Fmt.size(free)} free", 27, true), t = 6)
+        c.put(BarView(act, if (full) C.warn else C.accent).apply { this.part = part }, h = 9, t = 11)
+        val b = LinearLayout(act)
+        b.put(act.label("${Fmt.size(total - free)} used of ${Fmt.size(total)}", 13, false, C.sub), 0, WRAP, 1f)
+        b.put(act.label("${(part * 100).toInt()}% full", 13, true, if (full) C.warn else C.sub), WRAP)
+        c.put(b, t = 9); col.put(c, b = 14)
+    }
+
+    private fun strip(l: List<Triple<Int, String, () -> Unit>>) {
+        val r = LinearLayout(act).apply { background = act.round(C.card, 18); setPadding(act.dp(4), act.dp(4), act.dp(4), act.dp(4)) }
+        l.forEach { (res, s, go) ->
+            val i = act.column().apply { gravity = Gravity.CENTER; background = act.press(null, 14); setOnClickListener { go() } }
+            i.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(res, C.accent)) }, 24, 24)
+            i.put(act.label(s, 11.5f).apply { isSingleLine = true }, WRAP, t = 5)
+            r.put(i, 0, 60, 1f)
+        }
+        col.put(r, b = 14)
+    }
+
+    private fun marks() {
+        col.put(act.label("Bookmarks", 16, true), b = 8, t = 2)
+        val r = LinearLayout(act)
+        Prefs.marks.forEach { m ->
+            val c = LinearLayout(act).apply {
+                gravity = Gravity.CENTER_VERTICAL; background = act.press(act.round(C.card)); setPadding(act.dp(14), 0, act.dp(14), 0)
+                setOnClickListener { act.open(m) }
+                setOnLongClickListener { act.menu(File(m).name, listOf(Triple(R.drawable.ic_trash, "Remove bookmark") { Prefs.marks = Prefs.marks - m; reload() })); true }
+            }
+            c.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.shape_folder, C.accent)) }, 20, 17, r = 8)
+            c.put(act.label(File(m).name, 14), WRAP); r.put(c, WRAP, 48, r = 8)
+        }
+        r.put(act.iconButton(R.drawable.ic_plus, "Add bookmark", C.sub) { act.toast("Hold a folder, then choose More > Add to bookmarks") }.apply { background = act.press(act.round(Color.TRANSPARENT, 14, C.line)) }, 48, 48)
+        col.put(HorizontalScrollView(act).apply { isHorizontalScrollBarEnabled = false; addView(r) }, b = 8)
+    }
+
+    private fun tiles(l: List<Entry>) {
+        recent.removeAllViews()
+        if (l.isEmpty()) { recent.put(act.label("New files will show here", 14, false, C.sub)); return }
+        l.chunked(3).forEach { part ->
+            val r = LinearLayout(act)
+            for (i in 0 until 3) {
+                val e = part.getOrNull(i)
+                val c = act.column()
+                if (e != null) {
+                    c.put(Tile(act, e), h = 92)
+                    c.put(act.label(File(e.dir).name, 13).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }, t = 6)
+                    c.put(act.label(Fmt.ago(e.time, System.currentTimeMillis()), 12, false, C.sub), t = 3)
+                    c.setOnClickListener { Media.open(act, e.file, false) }
+                    c.contentDescription = e.name
+                }
+                r.put(c, 0, WRAP, 1f, l = if (i == 0) 0 else 10)
+            }
+            recent.put(r, b = 14)
+        }
+    }
+
+    private class Tile(c: Context, val e: Entry) : View(c) {
+        private val art = IconPainter(c); private var b: Bitmap? = Thumbs.cached(e); private val p = Paint(Paint.ANTI_ALIAS_FLAG); private val r = RectF()
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); if (b == null && Thumbs.wants(e)) Thumbs.load(e, { isAttachedToWindow }) { b = it; invalidate() } }
+        override fun onDraw(cv: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat(); val k = context.dp(14).toFloat()
+            if (b == null || Kinds.of(false, e.name) == FileKind.APK) { p.color = C.soft; r.set(0f, 0f, w, h); cv.drawRoundRect(r, k, k, p); val m = context.dp(18).toFloat(); art.draw(cv, e, b, m, m, w - 2 * m, h - 2 * m, k / 2) }
+            else art.draw(cv, e, b, 0f, 0f, w, h, k)
+        }
+    }
+}
