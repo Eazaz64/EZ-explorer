@@ -24,17 +24,35 @@ class FileProvider : ContentProvider() {
         fun uri(f: File): Uri = Uri.Builder().scheme("content").authority(AUTH).path(f.path).build()
     }
     private fun file(u: Uri) = File(u.path ?: throw FileNotFoundException())
+    private fun locked(u: Uri): Vault.Reader? = if (u.pathSegments.firstOrNull() == "locked") Locked.map[u.pathSegments[1]] ?: throw FileNotFoundException() else null
     override fun onCreate() = true
     override fun getType(uri: Uri) = mime(file(uri).name)
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.parseMode(mode))
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = locked(uri)?.let { Locked.open(context!!, it) } ?: ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.parseMode(mode))
     override fun query(uri: Uri, projection: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor {
-        val f = file(uri)
+        val lock = locked(uri); val f = file(uri)
         val cols = (projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).filter { it == OpenableColumns.DISPLAY_NAME || it == OpenableColumns.SIZE }
-        return MatrixCursor(cols.toTypedArray()).apply { addRow(cols.map { if (it == OpenableColumns.SIZE) f.length() else f.name }) }
+        return MatrixCursor(cols.toTypedArray()).apply { addRow(cols.map { if (it == OpenableColumns.SIZE) lock?.size ?: f.length() else f.name }) }
     }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, s: String?, a: Array<out String>?) = 0
     override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<out String>?) = 0
+}
+
+/** Opens a locked file for one other app, piece by piece. An unlocked copy is never saved on the phone. */
+object Locked {
+    val map = java.util.concurrent.ConcurrentHashMap<String, Vault.Reader>()
+    private val handler by lazy { android.os.Handler(android.os.HandlerThread("locked").apply { start() }.looper) }
+    fun open(c: Context, r: Vault.Reader): ParcelFileDescriptor = c.getSystemService(android.os.storage.StorageManager::class.java)
+        .openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, object : android.os.ProxyFileDescriptorCallback() {
+            override fun onGetSize() = r.size
+            override fun onRead(offset: Long, size: Int, data: ByteArray): Int = try { r.read(offset, data, size) } catch (e: Exception) { throw android.system.ErrnoException("read", android.system.OsConstants.EIO) }
+            override fun onRelease() {}
+        }, handler)
+    fun view(c: Context, r: Vault.Reader) {
+        val id = java.util.UUID.randomUUID().toString(); map[id] = r
+        val u = Uri.Builder().scheme("content").authority(FileProvider.AUTH).appendPath("locked").appendPath(id).appendPath(r.name).build()
+        try { c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, mime(r.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { c.toast("No app can open this file") }
+    }
 }
 
 fun mime(name: String): String {

@@ -21,4 +21,9 @@ Keep the repository private, because anyone with that key could make an update f
 | Thumbs.kt | Small pictures for photos, videos and APKs |
 | Files.kt | Opening, sharing, the phone's media index |
 | Ui.kt | Colours, buttons, pop-ups, job animations |
+| Features.kt | Zip, hide, encrypt, batch rename, text editor, Photo Converter, Settings |
+| Vault.kt | Encryption (AES-256-GCM, tested) |
+| Packs.kt | ZIP, RAR, 7z and tar |
+| Tools.kt | Duplicates, batch rename, random photo picking |
+| Photo.kt | JPG and PNG to WebP |
 | JobService.kt | Keeps long jobs running in the background |

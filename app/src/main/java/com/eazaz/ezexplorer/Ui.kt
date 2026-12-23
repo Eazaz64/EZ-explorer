@@ -33,6 +33,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -40,17 +41,83 @@ val main = Handler(Looper.getMainLooper())
 
 /** Every colour in the app comes from here, so themes can change them in one place. */
 object C {
+    const val GREEN = 0xFF0B6B58.toInt()
     var dark = false; var accent = 0; var onAccent = 0; var bg = 0; var card = 0; var text = 0; var sub = 0
     var line = 0; var soft = 0; var sel = 0; var folder = 0; var glyph = 0; var warn = 0
-    fun init(c: Context) {
-        dark = c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        fun p(l: String, d: String) = Color.parseColor(if (dark) d else l)
-        accent = p("#0B6B58", "#5FD3B6"); onAccent = p("#FFFFFF", "#00382C")
-        bg = p("#F3F6F5", "#0F1513"); card = p("#FFFFFF", "#1A2320"); text = p("#14211E", "#E6EFEC"); sub = p("#566661", "#A3B3AE")
-        line = p("#DFE7E4", "#2C3834"); soft = p("#E9EFED", "#26312D"); sel = p("#DCEFE9", "#1F4238")
-        folder = p("#8CC8B8", "#4F9C8A"); glyph = p("#0A4A3D", "#06281F"); warn = p("#C2510C", "#FF9A57")
+    /** Your background picture, already softened so names stay readable. */
+    var photo: android.graphics.Bitmap? = null
+    fun mix(a: Int, b: Int, t: Float): Int {
+        fun m(x: Int, y: Int) = (x + (y - x) * t).toInt()
+        return Color.rgb(m(Color.red(a), Color.red(b)), m(Color.green(a), Color.green(b)), m(Color.blue(a), Color.blue(b)))
     }
+    private fun contrast(a: Int, b: Int): Float { val x = Color.luminance(a) + .05f; val y = Color.luminance(b) + .05f; return if (x > y) x / y else y / x }
+    /** Makes any colour strong enough to read on the current background. */
+    fun readable(c: Int, on: Int, dark: Boolean): Int { var x = c; var n = 0; while (contrast(x, on) < 4.8f && n++ < 20) x = mix(x, if (dark) Color.WHITE else Color.BLACK, .1f); return x }
+    fun init(c: Context) {
+        dark = when (Prefs.theme) { 1 -> false; 2 -> true; else -> c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
+        fun p(l: String, d: String) = Color.parseColor(if (dark) d else l)
+        bg = p("#F3F6F5", "#0F1513"); card = p("#FFFFFF", "#1A2320"); text = p("#14211E", "#E6EFEC"); sub = p("#566661", "#A3B3AE")
+        line = p("#DFE7E4", "#2C3834"); soft = p("#E9EFED", "#26312D"); warn = p("#C2510C", "#FF9A57")
+        accent = readable(Prefs.accent, card, dark)
+        onAccent = if (contrast(accent, Color.WHITE) >= 4.5f) Color.WHITE else mix(accent, Color.BLACK, .8f)
+        sel = mix(card, accent, if (dark) .28f else .16f); folder = if (dark) mix(accent, Color.BLACK, .22f) else mix(accent, Color.WHITE, .48f); glyph = mix(accent, Color.BLACK, if (dark) .75f else .3f)
+        photo = if (Prefs.photo) Look.load(c) else null
+    }
+    val pane get() = if (photo != null) Color.TRANSPARENT else card
+    val home get() = if (photo != null) Color.TRANSPARENT else bg
     const val RED = 0xFFB3261E.toInt()
+}
+
+/** The background picture and the colours found in it. */
+object Look {
+    private fun file(c: Context) = File(c.filesDir, "background.jpg")
+    fun set(c: Context, u: android.net.Uri): Boolean = try {
+        val m = c.resources.displayMetrics; val big = maxOf(m.widthPixels, m.heightPixels)
+        val b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.contentResolver, u)) { d, i, _ ->
+            d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            val k = big.toFloat() / minOf(i.size.width, i.size.height).coerceAtLeast(1)
+            if (k < 1) d.setTargetSize((i.size.width * k).toInt().coerceAtLeast(1), (i.size.height * k).toInt().coerceAtLeast(1))
+        }
+        file(c).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+        Prefs.colours = colours(b); true
+    } catch (e: Exception) { false }
+    fun clear(c: Context) { file(c).delete() }
+    fun load(c: Context): android.graphics.Bitmap? = try { android.graphics.BitmapFactory.decodeFile(file(c).path) } catch (e: Throwable) { null }
+
+    /** The three strongest different colours. Greys, near-black and near-white don't count. */
+    private fun colours(src: android.graphics.Bitmap): List<Int> {
+        val b = android.graphics.Bitmap.createScaledBitmap(src, 64, 64, true)
+        val score = FloatArray(24); val r = FloatArray(24); val g = FloatArray(24); val bl = FloatArray(24); val hsv = FloatArray(3)
+        for (y in 0 until 64) for (x in 0 until 64) {
+            val c = b.getPixel(x, y); Color.colorToHSV(c, hsv)
+            if (hsv[1] < .15f || hsv[2] < .15f) continue
+            val i = (hsv[0] / 15).toInt().coerceIn(0, 23); val w = hsv[1] * hsv[2]
+            score[i] += w; r[i] += Color.red(c) * w; g[i] += Color.green(c) * w; bl[i] += Color.blue(c) * w
+        }
+        val out = ArrayList<Int>()
+        val near = HashSet<Int>()
+        for (i in score.indices.sortedByDescending { score[it] }) {
+            if (score[i] < 8f || out.size == 3) break
+            if (i in near) continue
+            out += Color.rgb((r[i] / score[i]).toInt(), (g[i] / score[i]).toInt(), (bl[i] / score[i]).toInt())
+            near += listOf(i, (i + 1) % 24, (i + 23) % 24)
+        }
+        return out
+    }
+
+    class Back(private val b: android.graphics.Bitmap) : Drawable() {
+        private val p = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val m = android.graphics.Matrix()
+        override fun draw(c: Canvas) {
+            val w = bounds.width().toFloat(); val h = bounds.height().toFloat()
+            val k = maxOf(w / b.width, h / b.height)
+            m.setScale(k, k); m.postTranslate((w - b.width * k) / 2, (h - b.height * k) / 2)
+            c.drawBitmap(b, m, p); c.drawColor((if (C.dark) 0xC4000000.toInt() else 0xBF000000.toInt()) or (C.card and 0xFFFFFF))
+        }
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(f: android.graphics.ColorFilter?) {}
+        @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
+    }
 }
 
 /** Saved choices. */
@@ -59,6 +126,20 @@ object Prefs {
     fun init(c: Context) { sp = c.getSharedPreferences("ez", 0) }
     var hidden: Boolean get() = sp.getBoolean("hidden", false); set(v) = sp.edit().putBoolean("hidden", v).apply()
     var list: Boolean get() = sp.getBoolean("list", false); set(v) = sp.edit().putBoolean("list", v).apply()
+    private fun int(k: String, d: Int) = sp.getInt(k, d)
+    private fun put(k: String, v: Int) = sp.edit().putInt(k, v).apply()
+    /** 0 means automatic. */
+    var cols: Int get() = int("cols", 0); set(v) = put("cols", v)
+    var rows: Int get() = int("rows", 0); set(v) = put("rows", v)
+    var listRows: Int get() = int("listRows", 0); set(v) = put("listRows", v)
+    var theme: Int get() = int("theme", 0); set(v) = put("theme", v)
+    var accent: Int get() = int("accent", C.GREEN); set(v) = put("accent", v)
+    var binDays: Int get() = int("binDays", 30); set(v) = put("binDays", v)
+    var photo: Boolean get() = sp.getBoolean("photo", false); set(v) = sp.edit().putBoolean("photo", v).apply()
+    var scramble: Boolean get() = sp.getBoolean("scramble", false); set(v) = sp.edit().putBoolean("scramble", v).apply()
+    var colours: List<Int> get() = lines("colours", "").map { it.toInt() }; set(v) = sp.edit().putString("colours", v.joinToString("\n")).apply()
+    var vault: String? get() = sp.getString("vault", null); set(v) = sp.edit().putString("vault", v).apply()
+    var finger: String? get() = sp.getString("finger", null); set(v) = sp.edit().putString("finger", v).apply()
     fun panel(k: String) = sp.getBoolean("panel_$k", true)
     fun panel(k: String, v: Boolean) = sp.edit().putBoolean("panel_$k", v).apply()
     fun sort(loc: String): Sort = Sort.load(sp.getString("sort:$loc", null)) ?: Sort.load(sp.getString("sort", null)) ?: Sort()
@@ -72,7 +153,6 @@ object Prefs {
     var marks: List<String>
         get() = lines("marks", listOf("DCIM", "Pictures/Screenshots", "DCIM/Screenshots").map { "${Vols.main}/$it" }.filter { File(it).isDirectory }.joinToString("\n"))
         set(v) = sp.edit().putString("marks", v.joinToString("\n")).apply()
-    var tabs: List<String> get() = lines("tabs", Vols.main); set(v) = sp.edit().putString("tabs", v.joinToString("\n")).apply()
 }
 
 /** Phone storage plus any SD card or USB drive. */
@@ -194,6 +274,51 @@ fun Activity.ask(title: String, value: String, ok: String, stemOnly: Boolean = f
     d.window!!.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
 }
 
+/** A full screen with a back arrow. leaving() can return false to stay. */
+fun Activity.screen(title: String, leaving: () -> Boolean = { true }, build: LinearLayout.(Dialog) -> Unit): Dialog {
+    val d = object : Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar) {
+        @Deprecated("Deprecated in Java") override fun onBackPressed() { if (leaving()) dismiss() }
+    }
+    val col = column().apply { setBackgroundColor(C.card) }
+    val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, dp(8), 0) }
+    head.put(iconButton(R.drawable.ic_back, "Back") { if (leaving()) d.dismiss() }, 44, 44)
+    head.put(label(title, 18, true).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE }, 0, WRAP, 1f, l = 6)
+    col.put(head, h = 52); col.put(View(this).apply { setBackgroundColor(C.line) }, h = 1)
+    col.build(d)
+    d.setContentView(col)
+    d.window!!.apply {
+        setLayout(FILL, FILL); setBackgroundDrawable(ColorDrawable(C.card)); statusBarColor = C.card; navigationBarColor = C.card
+        @Suppress("DEPRECATION")
+        decorView.systemUiVisibility = if (C.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+    if (!isFinishing) d.show()
+    return d
+}
+fun LinearLayout.scroller(build: LinearLayout.() -> Unit) = put(ScrollView(context).apply { addView(context.column().apply { setPadding(context.dp(18), context.dp(14), context.dp(18), context.dp(18)); build() }) }, FILL, 0, 1f)
+fun LinearLayout.name(s: String) = put(context.label(s, 14, true, C.sub), t = 12, b = 7)
+/** A row of choices where one is lit. */
+fun LinearLayout.choose(l: List<String>, start: Int, pick: (Int) -> Unit): List<TextView> {
+    val r = LinearLayout(context); val v = ArrayList<TextView>()
+    l.forEachIndexed { i, s -> v += r.put(context.pill(s, i == start) { v.forEachIndexed { k, w -> w.lit(k == i) }; pick(i) }.apply { setPadding(context.dp(4), 0, context.dp(4), 0) }, 0, 44, 1f, l = if (i == 0) 0 else 8) }
+    put(r); return v
+}
+/** A row of choices where several can be lit. */
+fun LinearLayout.several(l: List<String>, on: MutableSet<String>, change: () -> Unit) {
+    val r = LinearLayout(context)
+    l.forEachIndexed { i, s -> lateinit var v: TextView
+        v = context.pill(s, s in on) { if (!on.add(s)) on.remove(s); v.lit(s in on); change() }.apply { setPadding(context.dp(4), 0, context.dp(4), 0) }
+        r.put(v, 0, 44, 1f, l = if (i == 0) 0 else 8) }
+    put(r)
+}
+fun EditText.changed(f: (String) -> Unit) = apply { addTextChangedListener(object : android.text.TextWatcher {
+    override fun afterTextChanged(s: android.text.Editable) = f(s.toString())
+    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+}) }
+fun EditText.numbers() = apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+fun EditText.secret() = apply { inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+
 /** Small moving picture for the loading box: a file slides across, drops in the bin, or gets looked at. */
 class WorkView(c: Context, private val work: Work) : View(c) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2.4f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -221,6 +346,27 @@ class WorkView(c: Context, private val work: Work) : View(c) {
             Work.COPY, Work.MOVE -> {
                 shape(c, folder(2f, 18f, 17f, 19f), C.sel); shape(c, folder(37f, 18f, 17f, 19f), C.sel)
                 shape(c, page(9f + 30 * e, 21f), C.folder, fade)
+            }
+            Work.ZIP -> {
+                val q = 1 - .32f * sin(t * Math.PI).toFloat()
+                c.save(); c.scale(1f, q, 28f, 28f)
+                shape(c, Path().apply { addRect(14f, 10f, 42f, 46f, Path.Direction.CW) }, C.sel)
+                for (k in 0..3) c.drawLine(28f, 13f + 8 * k, 28f, 17f + 8 * k, p); c.restore()
+            }
+            Work.EXTRACT -> {
+                shape(c, page(23.5f, 26f - 20 * e), C.folder, fade)
+                shape(c, Path().apply { addRect(10f, 28f, 46f, 47f, Path.Direction.CW) }, C.sel)
+            }
+            Work.LOCK -> {
+                val up = if (t < .35f) 5f else maxOf(0f, 5f - 25 * (t - .35f))
+                p.style = Paint.Style.STROKE; p.color = C.accent
+                c.drawPath(Path().apply { moveTo(20f, 27f - up); lineTo(20f, 20f - up); arcTo(RectF(20f, 12f - up, 36f, 28f - up), 180f, 180f); lineTo(36f, 27f - up) }, p)
+                shape(c, Path().apply { addRoundRect(RectF(14f, 26f, 42f, 47f), 3f, 3f, Path.Direction.CW) }, C.sel); c.drawLine(28f, 34f, 28f, 39f, p)
+            }
+            Work.CONVERT -> {
+                c.save(); c.scale(maxOf(.06f, abs(cos(t * Math.PI)).toFloat()), 1f, 28f, 28f)
+                shape(c, Path().apply { addRoundRect(RectF(11f, 14f, 45f, 43f), 3f, 3f, Path.Direction.CW) }, if (t > .5f) C.folder else C.sel)
+                c.drawPath(Path().apply { moveTo(12f, 37f); lineTo(22f, 27f); lineTo(29f, 34f); lineTo(34f, 30f); lineTo(44f, 38f) }, p); c.restore()
             }
             Work.DELETE -> {
                 shape(c, page(23.500f, 4f + 21 * t * t), C.folder, fade)

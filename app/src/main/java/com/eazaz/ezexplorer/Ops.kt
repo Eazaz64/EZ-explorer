@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 class Cancelled : Exception()
 
-enum class Work { COPY, MOVE, DELETE, SCAN }
+enum class Work { COPY, MOVE, DELETE, SCAN, ZIP, EXTRACT, LOCK, CONVERT }
 
 /** Shared between a running job and the loading box. */
 class Progress(val work: Work, val title: String) {
@@ -25,7 +25,7 @@ class Progress(val work: Work, val title: String) {
     fun check() { if (cancel) throw Cancelled() }
     /** 0..1, or -1 while the size of the job isn't known yet. */
     val part: Float get() = when {
-        work == Work.SCAN -> -1f
+        work == Work.SCAN || total <= 0 && fileTotal <= 0 -> -1f
         total > 0 -> (done.toFloat() / total).coerceIn(0f, 1f)
         fileTotal > 0 -> (files.toFloat() / fileTotal).coerceIn(0f, 1f)
         else -> -1f
@@ -39,6 +39,8 @@ class Outcome {
     var skipped = 0
     val failed = ArrayList<String>()
     var cancelled = false
+    /** An archive that still needs a password: null no, false not given, true wrong. */
+    var need: Boolean? = null
     val touched = ArrayList<String>()
 }
 
@@ -305,6 +307,40 @@ object Sizes {
         dirs.clear(); dirs.putAll(map)
         biggest = top.filter { !it.path.contains("/${Lister.BIN_DIR}/") }.sortedByDescending { it.size }
         root = rootPath
+    }
+
+    /** Adds up one folder. Used for "sort by size" in normal folders. */
+    fun of(f: File, stop: () -> Boolean): Long {
+        var sum = 0L
+        val todo = ArrayDeque(listOf(f.path))
+        while (todo.isNotEmpty() && !stop()) {
+            val d = todo.removeLast()
+            for (n in File(d).list() ?: continue) {
+                val e = Entry(d, n, false); e.stat()
+                if (e.isDir) { if (!java.nio.file.Files.isSymbolicLink(e.file.toPath())) todo.addLast(e.path) } else sum += maxOf(0, e.size)
+            }
+        }
+        return sum
+    }
+    val quick = ConcurrentHashMap<String, Long>()
+
+    /** Puts a new or moved item into the numbers. */
+    fun add(path: String) {
+        if (root == null || !path.startsWith("$root/")) return
+        val found = ArrayList<Entry>()
+        fun walk(d: String): Dir {
+            val r = Dir()
+            for (n in File(d).list() ?: emptyArray()) {
+                val e = Entry(d, n, false); e.stat()
+                if (e.isDir) walk(e.path).let { r.bytes += it.bytes; r.files += it.files } else { r.bytes += maxOf(0, e.size); r.files++; found += e }
+            }
+            dirs[d] = r; return r
+        }
+        val f = File(path)
+        val r = if (f.isDirectory) walk(path) else { val e = Entry(f.parent!!, f.name, false); e.stat(); found += e; Dir(maxOf(0, e.size), 1) }
+        var q = f.parentFile
+        while (q != null) { dirs[q.path]?.let { it.bytes += r.bytes; it.files += r.files }; q = q.parentFile }
+        biggest = (biggest + found).distinctBy { it.path }.sortedByDescending { it.size }.take(200)
     }
 
     /** Keeps the numbers right after a delete without scanning again. */

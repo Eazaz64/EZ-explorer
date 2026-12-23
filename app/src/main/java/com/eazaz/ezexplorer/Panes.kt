@@ -79,12 +79,12 @@ class IconPainter(private val c: Context) {
             cv.drawRoundRect(r, corner, corner, p); p.shader = null
             if (Kinds.of(false, e.name) == FileKind.VIDEO) {
                 p.color = 0x99000000.toInt(); cv.drawCircle(r.centerX(), r.centerY(), h * .2f, p)
-                val d = Art.get(c, R.drawable.ic_right, Color.WHITE); val s = (h * .15f).toInt()
+                val d = Art.get(c, R.drawable.ic_play, Color.WHITE); val s = (h * .14f).toInt()
                 d.setBounds(r.centerX().toInt() - s, r.centerY().toInt() - s, r.centerX().toInt() + s, r.centerY().toInt() + s); d.draw(cv)
             }
             return
         }
-        val hh = minOf(h, c.dp(44).toFloat()); val ww = hh * 48 / 41
+        val hh = h * .88f; val ww = hh * 48 / 41
         val l = (x + (w - ww) / 2).toInt(); val tp = (y + (h - hh) / 2).toInt()
         val kind = Kinds.of(e.isDir, e.name)
         val d = Art.get(c, if (e.isDir) R.drawable.shape_folder else R.drawable.shape_file, if (e.isDir) C.folder else Art.color(kind))
@@ -103,7 +103,11 @@ class IconPainter(private val c: Context) {
 /** One item. Everything is painted by hand in a single view, which keeps scrolling smooth. */
 @SuppressLint("ViewConstructor")
 class FileCell(c: Context) : View(c) {
-    companion object { const val GRID = 0; const val LIST = 1; const val SIZE = 2 }
+    companion object {
+        const val GRID = 0; const val LIST = 1; const val SIZE = 2
+        /** Row heights in pixels. 0 = the normal height. Set from the rows chosen in Settings. */
+        var gridH = 0; var listH = 0
+    }
     private val art = IconPainter(c)
     private val name = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
     private val small = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -118,12 +122,16 @@ class FileCell(c: Context) : View(c) {
     private var textW = 0
     private var sub = ""
     private var right = ""
+    private var shared = 0
+    private var shownName = ""
 
-    fun bind(x: Entry, m: Int, choosing: Boolean, on: Boolean) {
-        val same = e === x && mode == m
+    /** shared = how many letters at the start are the same as in the item before or after. */
+    fun bind(x: Entry, m: Int, choosing: Boolean, on: Boolean, shared: Int) {
+        val same = e === x && mode == m && shownName == x.shown && this.shared == shared
+        this.shared = shared; shownName = x.shown
         if (mode != m) requestLayout()
         e = x; mode = m; this.choosing = choosing; this.on = on
-        contentDescription = x.name; isSelected = on
+        contentDescription = x.shown; isSelected = on
         if (!same) { text = null; bmp = null }
         val sp = resources.displayMetrics.scaledDensity
         name.textSize = (if (m == GRID) 13 else 15) * sp; name.color = C.text; small.textSize = 13 * sp; small.color = C.sub
@@ -139,7 +147,7 @@ class FileCell(c: Context) : View(c) {
     private fun date(t: Long) = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t))
     fun mark(choosing: Boolean, on: Boolean) { if (this.choosing != choosing || this.on != on) { this.choosing = choosing; this.on = on; text = if (mode == GRID) text else null; isSelected = on; invalidate() } }
 
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), context.dp(if (mode == GRID) 98 else 64))
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), if (mode == GRID) (if (gridH > 0) gridH else context.dp(98)) else if (listH > 0) listH else context.dp(64))
 
     private fun dot(cv: Canvas, cx: Float, cy: Float) {
         val s = context.dp(12).toFloat()
@@ -153,8 +161,24 @@ class FileCell(c: Context) : View(c) {
         val t = text
         if (t != null && textW == w) return t
         textW = w
-        return StaticLayout.Builder.obtain(e!!.name, 0, e!!.name.length, name, w).setAlignment(align).setMaxLines(lines)
-            .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).build().also { text = it }
+        fun make(s: String) = StaticLayout.Builder.obtain(s, 0, s.length, name, w).setAlignment(align).setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).build()
+        fun cut(l: StaticLayout) = l.getEllipsisCount(l.lineCount - 1) > 0
+        val full = shownName
+        var l = make(full)
+        if (cut(l)) {
+            // Long names: leave out the part that's the same as the neighbour's name, so "S02E05" stays visible.
+            var from = shared
+            while (from > 0 && full[from - 1] !in " ._-()[]") from--
+            if (from >= 10) l = make(full.take(4).trimEnd() + "…" + full.substring(from))
+            else {
+                var room = l.getLineStart(l.lineCount - 1) + l.getEllipsisStart(l.lineCount - 1)
+                var n = 0
+                while (n++ < 6) { room -= 2; if (room < 14) break; val t2 = make(full.take(room - 9) + "…" + full.takeLast(9)); l = t2; if (!cut(t2)) break }
+            }
+        }
+        text = l
+        return l
     }
 
     override fun onDraw(cv: Canvas) {
@@ -164,13 +188,17 @@ class FileCell(c: Context) : View(c) {
         if (on) { p.color = C.sel; r.set(d, d, w - d, h - d); cv.drawRoundRect(r, 12 * d, 12 * d, p) }
         val layer = if (e.hidden) cv.saveLayerAlpha(0f, 0f, w, h, 130) else -1
         if (mode == GRID) {
-            val iw = 56 * d; val ih = 50 * d; val x = (w - iw) / 2
-            art.draw(cv, e, bmp, x, 7 * d, iw, ih, 9 * d)
-            cv.save(); cv.translate(3 * d, 62 * d); fit((w - 6 * d).toInt(), 2, Layout.Alignment.ALIGN_CENTER).draw(cv); cv.restore()
+            val lines = if (h >= 88 * d) 2 else 1
+            val lh = name.fontSpacing
+            val ih = minOf(h - lines * lh - 14 * d, (w - 14 * d) / 1.12f).coerceAtLeast(18 * d); val iw = ih * 1.12f; val x = (w - iw) / 2
+            val top = ((h - ih - lines * lh - 5 * d) / 2).coerceAtLeast(3 * d)
+            art.draw(cv, e, bmp, x, top, iw, ih, 9 * d)
+            cv.save(); cv.translate(3 * d, top + ih + 5 * d); fit((w - 6 * d).toInt(), lines, Layout.Alignment.ALIGN_CENTER).draw(cv); cv.restore()
             if (layer >= 0) cv.restoreToCount(layer)
-            if (choosing) dot(cv, x + iw - 3 * d, 7 * d + ih - 6 * d)
+            if (choosing) dot(cv, x + iw - 3 * d, top + ih - 6 * d)
             return
         }
+        cv.save(); cv.translate(0f, (h - 64 * d) / 2)
         art.draw(cv, e, bmp, 12 * d, 9 * d, 50 * d, 46 * d, 9 * d)
         val end = w - (if (choosing) 48 else 14) * d
         val x = 74 * d
@@ -183,6 +211,7 @@ class FileCell(c: Context) : View(c) {
             p.color = C.line; r.set(x, 40 * d, end - 90 * d, 46 * d); cv.drawRoundRect(r, 3 * d, 3 * d, p)
             p.color = C.accent; r.right = r.left + maxOf(4 * d, r.width() * e.share.coerceIn(0f, 1f)); cv.drawRoundRect(r, 3 * d, 3 * d, p)
         } else cv.drawText(TextUtils.ellipsize(sub, small, end - x, TextUtils.TruncateAt.START).toString(), x, 48 * d, small)
+        cv.restore()
         if (layer >= 0) cv.restoreToCount(layer)
         if (choosing) dot(cv, w - 26 * d, h / 2)
     }
@@ -248,6 +277,7 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
     private val sel = HashSet<String>()
     @Volatile private var token = 0
     private var stamp = 0L
+    private val info = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
     private var watch: FileObserver? = null
     private val head = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
     private val empty = act.label("", 15, false, C.sub).apply { gravity = Gravity.CENTER; setPadding(act.dp(32), 0, act.dp(32), 0) }
@@ -256,8 +286,11 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
     private var query = ""
     private var everywhere = true
     private var typing: Runnable? = null
+    private var tall = 0 to 0
 
     val isFolder get() = loc.startsWith("/")
+    /** The real folder being shown, also inside the analyzer. */
+    val folder: String? get() = if (isFolder) loc else if (loc.startsWith("size:")) path else null
     val isBin get() = loc == "bin:"
     val path get() = loc.substringAfter(':', loc)
     val choosing get() = sel.isNotEmpty()
@@ -265,12 +298,12 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
     fun selected() = items.filter { it.path in sel }
     override val title get() = when {
         isFolder -> name(loc); isBin -> "Recycle bin"; loc == "big:" -> "Biggest files"; loc == "recent:" -> "Recent files"
-        loc.startsWith("size:") -> "Analyzer"; loc.startsWith("search:") -> "Search"; else -> path
+        loc == "dup:" -> "Duplicates"; loc.startsWith("size:") -> "Analyzer"; loc.startsWith("search:") -> "Search"; else -> path
     }
     private fun name(p: String) = Vols.all.firstOrNull { it.first == p }?.second?.replace("Internal storage", "Storage") ?: p.substringAfterLast('/')
     private val mode get() = when {
         loc.startsWith("size:") || loc == "big:" -> FileCell.SIZE
-        isBin || loc.startsWith("search:") || loc == "recent:" || Prefs.list -> FileCell.LIST
+        isBin || loc == "dup:" || loc.startsWith("search:") || loc == "recent:" || Prefs.list -> FileCell.LIST
         else -> FileCell.GRID
     }
 
@@ -281,14 +314,20 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
         override fun getView(i: Int, old: View?, parent: ViewGroup): View {
             val v = old as? FileCell ?: FileCell(context)
             val e = items[i]
-            v.bind(e, mode, choosing, e.path in sel)
+            v.bind(e, mode, choosing, e.path in sel, maxOf(same(i, i - 1), same(i, i + 1)))
             return v
         }
     }
 
+    private fun same(i: Int, k: Int): Int {
+        val a = items[i].shown; val b = items.getOrNull(k)?.shown ?: return 0
+        var n = 0; while (n < a.length && n < b.length && a[n] == b[n]) n++
+        return n
+    }
+
     init {
-        orientation = VERTICAL; setBackgroundColor(C.card)
-        put(head, h = 44)
+        orientation = VERTICAL; setBackgroundColor(C.pane)
+        put(head, h = 40); put(info, h = 38)
         val f = FrameLayout(act)
         grid.apply {
             selector = act.press(null, 12); isFastScrollEnabled = true; clipToPadding = false; stretchMode = GridView.STRETCH_COLUMN_WIDTH
@@ -307,8 +346,20 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { super.onSizeChanged(w, h, ow, oh); post { columns() } }
     private fun columns() {
-        val n = if (mode == FileCell.GRID) maxOf(3, (width - act.dp(12)) / act.dp(92)) else 1
+        if (width == 0) return
+        val full = act.space() - act.dp(78)          // the same whether or not a bar is open at the bottom
+        val wide = width > full + act.dp(78)
+        val long = if (wide) width else full
+        val gh = if (Prefs.rows == 0) 0 else maxOf(act.dp(60), long / Prefs.rows)
+        val lh = if (Prefs.listRows == 0) 0 else maxOf(act.dp(50), long / Prefs.listRows)
+        val n = when {
+            mode != FileCell.GRID -> 1
+            Prefs.cols == 0 -> maxOf(3, (width - act.dp(12)) / act.dp(92))
+            wide -> Prefs.cols * width / maxOf(1, full)
+            else -> Prefs.cols
+        }
         if (grid.numColumns != n) grid.numColumns = n
+        if (tall != gh to lh) { tall = gh to lh; FileCell.gridH = gh; FileCell.listH = lh; val p = grid.firstVisiblePosition; grid.adapter = adapter; grid.setSelection(p) }
     }
 
     // ---- moving around
@@ -317,9 +368,9 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
         if (to == loc) { load(); return }
         if (remember) stack += loc
         place[loc] = grid.firstVisiblePosition
-        loc = to; stamp = 0; sel.clear(); query = if (to.startsWith("search:")) query else ""
+        loc = to; stamp = 0; sel.clear(); empty.text = ""; query = if (to.startsWith("search:")) query else ""
         unwatch(); items = emptyList(); adapter.notifyDataSetChanged(); empty.text = ""
-        header(); columns(); load(); watch(); act.sync(); act.saveTabs()
+        header(); columns(); load(); watch(); act.sync()
     }
 
     override fun back(): Boolean {
@@ -333,6 +384,9 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
         if (choosing) { if (!sel.remove(e.path)) sel += e.path; marks(); return }
         when {
             isBin -> { sel += e.path; marks() }
+            !e.isDir && e.name.endsWith(Vault.EXT) -> act.openLocked(e)
+            !e.isDir && Packs.canOpen(e.name) -> act.extractBox(listOf(e), e.dir)
+            !e.isDir && (e.ext == "txt" || e.ext == "md" || e.ext == "log") -> act.edit(e.file)
             e.isDir -> go(if (loc.startsWith("size:")) "size:${e.path}" else e.path)
             else -> Media.open(act, e.file, false)
         }
@@ -356,10 +410,12 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
     // ---- header
 
     private fun header() {
-        head.removeAllViews(); counter = null
+        head.removeAllViews(); info.removeAllViews()
+        info.setPadding(act.dp(16), 0, act.dp(6), act.dp(2))
+        counter = info.put(act.label("", 14, false, C.sub).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }, 0, WRAP, 1f)
         if (loc.startsWith("search:")) { searchBar(); return }
         head.setPadding(act.dp(12), 0, act.dp(4), 0)
-        val sc = HorizontalScrollView(act).apply { isHorizontalScrollBarEnabled = false }
+        val sc = HorizontalScrollView(act).apply { isHorizontalScrollBarEnabled = false; isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(act.dp(28)) }
         val row = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
         val size = loc.startsWith("size:")
         fun crumb(s: String, last: Boolean, to: String?) {
@@ -376,14 +432,18 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
             crumb(name(root).ifEmpty { "/" }, parts.isEmpty(), if (size) "size:$p" else p)
             parts.forEachIndexed { i, s -> p = "$p/$s"; crumb(s, i == parts.size - 1, if (size) "size:$p" else p) }
         } else crumb(title, true, null)
-        counter = row.put(act.label("", 14, false, C.sub), WRAP, WRAP, l = 6, r = 6)
         sc.addView(row, ViewGroup.LayoutParams(WRAP, FILL)); head.put(sc, 0, FILL, 1f); sc.post { sc.fullScroll(View.FOCUS_RIGHT) }
         when {
-            size -> { head.put(act.pill("Biggest files", false) { go("big:") }, WRAP, 34, l = 6, r = 6) }
-            isBin -> head.put(act.pill("Empty bin", false) { act.emptyBin() }, WRAP, 34, l = 6, r = 6)
+            size -> { info.put(act.pill("Biggest files", false) { go("big:") }, WRAP, 32, r = 6) }
+            isBin -> info.put(act.pill("Empty bin", false) { act.emptyBin() }, WRAP, 32, r = 6)
+            loc == "dup:" -> info.put(act.pill("Scan again", false) { Dups.ready = false; load() }, WRAP, 32, r = 6)
             mode != FileCell.LIST || Prefs.list && !loc.startsWith("recent:") -> if (loc != "big:") {
-                if (isFolder) head.put(act.label(sortName(), 14, false, C.text).apply { gravity = Gravity.CENTER; background = act.press(null, 10); setPadding(act.dp(8), 0, act.dp(8), 0); setOnClickListener { act.sortBox(this@FolderPane) } }, WRAP, FILL)
-                head.put(act.iconButton(if (Prefs.list) R.drawable.ic_grid else R.drawable.ic_list, if (Prefs.list) "Grid view" else "List view") { toggleView() }, 44, 44)
+                if (isFolder) {
+                    val b = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL; background = act.press(act.round(C.soft, 10), 10); setPadding(act.dp(10), 0, act.dp(12), 0); contentDescription = "Sort by"; setOnClickListener { act.sortBox(this@FolderPane) } }
+                    b.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_sort, C.accent)) }, 18, 18, r = 6); b.put(act.label(sortName(), 14, true), WRAP)
+                    info.put(b, WRAP, 32)
+                }
+                info.put(act.iconButton(if (Prefs.list) R.drawable.ic_grid else R.drawable.ic_list, if (Prefs.list) "Grid view" else "List view") { toggleView() }, 44, 38)
             }
         }
     }
@@ -420,7 +480,7 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
         if (first) place.remove(loc)?.let { grid.setSelection(it) }
         showCount(); act.sync()
     }
-    private fun showCount() { counter?.text = if (loc.startsWith("size:")) Fmt.size(Sizes.dirs[path]?.bytes ?: 0) else Fmt.count(items.size) + if (items.size >= MAX && !isFolder) " (newest)" else "" }
+    private fun showCount() { counter?.text = if (loc.startsWith("size:")) Fmt.size(Sizes.dirs[path]?.bytes ?: 0) + ", largest first" else if (loc == "dup:") Fmt.count(items.size, "copy").replace("copys", "copies") else Fmt.count(items.size) + if (items.size >= MAX && !isFolder) " (newest)" else "" }
 
     /** The analyzer only refreshes while you're looking at it, because it may need a new scan. */
     override fun reload() { if (isFolder || visibility == VISIBLE) load() }
@@ -446,6 +506,16 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
                         val dirs = l.count { it.isDir }
                         Lister.statAll(l) { t != token }
                         if (t != token) return@execute
+                        names(l)
+                        if (s.key == SortKey.SIZE) {
+                            // Android gives folders no size, so add them up. The list shows first and reorders when it's ready.
+                            val todo = l.filter { it.isDir }
+                            todo.forEach { it.size = Sizes.quick[it.path] ?: -1 }
+                            if (todo.any { it.size < 0 }) {
+                                if (old.isEmpty()) { val first = ArrayList(l); Lister.sort(first, s); post(first); main.post { if (t == token) counter?.text = "Adding up folder sizes…" } }
+                                for (e in todo) if (e.size < 0) { val n = Sizes.of(e.file) { t != token }; if (t != token) return@execute; e.size = n; Sizes.quick[e.path] = n }
+                            }
+                        }
                         val done = if (quick && dirs == l.count { it.isDir }) l else ArrayList(l).also { Lister.sort(it, s) }
                         cache.put(key, done)
                         main.post { if (t == token) { stamp = time; show(done) } }
@@ -463,7 +533,7 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
                 }
                 io.execute {
                     val l = try { Lister.names(path, true) } catch (e: Exception) { ArrayList() }
-                    Lister.statAll(l) { false }
+                    Lister.statAll(l) { false }; names(l)
                     l.forEach { e -> if (e.isDir) Sizes.dirs[e.path].let { d -> e.size = d?.bytes ?: 0; e.note = Fmt.count(d?.files ?: 0, "file") } else e.note = e.ext.uppercase().ifEmpty { "File" } }
                     l.sortByDescending { it.size }
                     val top = maxOf(1L, l.firstOrNull()?.size ?: 1L)
@@ -477,10 +547,18 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
                 l.forEach { it.share = it.size.toFloat() / top; it.note = it.ext.uppercase().ifEmpty { "File" } }
                 show(l, "Nothing here")
             }
+            loc == "dup:" -> {
+                if (!Dups.ready) { act.scanDups { if (Dups.ready) { load(); extras() } else if (!back()) act.home() }; return }
+                io.execute {
+                    val g = Dups.groups.map { x -> x.filter { Ops.exists(it.file) } }.filter { it.size > 1 }
+                    g.forEach { x -> x.forEachIndexed { i, e -> e.note = "Copy ${i + 1} of ${x.size}  ·  ${Fmt.size(e.size)}  ·  ${where(e.dir)}" } }
+                    post(g.flatten(), "No duplicates found")
+                }
+            }
             isBin -> io.execute {
                 val now = System.currentTimeMillis()
                 val l = Bin.list(Vols.roots()).map { i ->
-                    Entry(i.content.parent!!, i.content.name, i.content.isDirectory).apply { stat(); tag = i; note = "${where(File(i.from).parent ?: "")}  ·  ${Bin.daysLeft(i, MainActivity.BIN_DAYS, now)} days left" }
+                    Entry(i.content.parent!!, i.content.name, i.content.isDirectory).apply { stat(); tag = i; note = "${where(File(i.from).parent ?: "")}  ·  ${Bin.daysLeft(i, Prefs.binDays, now)} days left" }
                 }
                 post(l, "The recycle bin is empty")
             }
@@ -496,6 +574,15 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
         }
     }
     private fun where(d: String): String { val v = Vols.of(d) ?: return d; return (name(v.first) + d.removePrefix(v.first)).replace("/", " / ") }
+
+    /** Ticks every copy except the oldest one in each group. */
+    fun extras() { main.postDelayed({ if (loc == "dup:") choose(Dups.groups.flatMap { it.drop(1) }.filter { e -> items.any { it === e } }) }, 400) }
+
+    /** Shows the real names of locked items while the vault is open. */
+    private fun names(l: List<Entry>) {
+        if (!Vault.unlocked) return
+        l.forEach { e -> try { if (!e.isDir && e.name.endsWith(Vault.EXT)) e.label = Vault.nameOf(e.file) else if (e.isDir && e.hidden) e.label = Vault.folderName(e.file) } catch (_: Exception) {} }
+    }
 
     private fun search(t: Int) {
         val q = query
@@ -616,7 +703,7 @@ class HomePane(act: MainActivity) : Pane(act) {
     private var last: List<Entry> = emptyList()
 
     init {
-        orientation = VERTICAL; setBackgroundColor(C.bg)
+        orientation = VERTICAL; setBackgroundColor(C.home)
         put(ScrollView(act).apply { isVerticalScrollBarEnabled = false; addView(col) }, FILL, FILL)
         reload()
     }
@@ -630,8 +717,8 @@ class HomePane(act: MainActivity) : Pane(act) {
             Triple(R.drawable.ic_doc, "Docs") { act.open("cat:Docs") }, Triple(R.drawable.ic_music, "Music") { act.open("cat:Music") },
             Triple(R.drawable.ic_apk, "APKs") { act.open("cat:APKs") }, Triple(R.drawable.ic_download, "Downloads") { act.open("${Vols.main}/Download") }))
         if (Prefs.panel("tools")) strip(listOf(
-            Triple(R.drawable.ic_chart, "Analyzer") { act.open("size:${Vols.main}") }, Triple(R.drawable.ic_trash, "Recycle bin") { act.open("bin:") },
-            Triple(R.drawable.ic_search, "Search") { act.open("search:${Vols.main}") }))
+            Triple(R.drawable.ic_chart, "Analyzer") { act.open("size:${Vols.main}") }, Triple(R.drawable.ic_copy, "Duplicates") { act.open("dup:") },
+            Triple(R.drawable.ic_image, "Converter") { act.converter(null) }, Triple(R.drawable.ic_trash, "Recycle bin") { act.open("bin:") }))
         if (Prefs.panel("bookmarks")) marks()
         if (Prefs.panel("recent")) {
             val h = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }

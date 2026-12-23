@@ -44,9 +44,9 @@ object Jobs {
 class MainActivity : Activity() {
     companion object {
         @SuppressLint("StaticFieldLeak") var now: MainActivity? = null
-        const val BIN_DAYS = 30
         var clip: List<String> = emptyList()
         var clipMove = false
+        var reopenSettings = false
     }
 
     private lateinit var root: FrameLayout
@@ -65,17 +65,32 @@ class MainActivity : Activity() {
 
     fun panes(): List<FolderPane> = (0 until pager.childCount).mapNotNull { pager.getChildAt(it) as? FolderPane }
     private val pane get() = pager.getChildAt(pager.at) as Pane
-    private val files get() = pane as? FolderPane
+    val files get() = pane as? FolderPane
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         now = this
-        C.init(this); Art.clear(); Prefs.init(this); Vols.init(this); Thumbs.init(this)
+        Prefs.init(this); C.init(this); Art.clear(); Vols.init(this); Thumbs.init(this)
         window.statusBarColor = C.card; window.navigationBarColor = C.card
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = if (C.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (b == null) { clip = emptyList(); Vault.lock(); Locked.map.clear() }      // opened fresh
+        kept = b?.getStringArrayList("tabs"); keptAt = b?.getInt("at") ?: 0
         if (allowed()) build() else askAccess()
     }
+    private var kept: List<String>? = null
+    private var keptAt = 0
+    private var left = 0L
+
+    /** Android keeps this only while the app is still in the background list. Closing the app gives a fresh start. */
+    override fun onSaveInstanceState(o: Bundle) {
+        super.onSaveInstanceState(o)
+        if (ready) { o.putStringArrayList("tabs", ArrayList(panes().map { it.folder ?: Vols.main })); o.putInt("at", pager.at) }
+    }
+
+    /** Height between the top bar and the bottom of the screen. */
+    fun space(): Int = if (ready && root.height > 0) root.height - dp(53) else resources.displayMetrics.heightPixels - dp(100)
+    fun home() = pager.show(0, true)
 
     // ---- permission
 
@@ -99,16 +114,19 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         now = this
-        if (!ready) { if (allowed()) build() } else { Vols.init(this); pane.shown() }
+        if (!ready) { if (allowed()) build() } else {
+            if (Vault.unlocked && left > 0 && System.currentTimeMillis() - left > 5 * 60_000) { Vault.lock(); refresh() }
+            Vols.init(this); pane.shown()
+        }
     }
-    override fun onPause() { super.onPause(); if (ready) panes().forEach { it.hidden() } }
+    override fun onPause() { super.onPause(); left = System.currentTimeMillis(); if (ready) panes().forEach { it.hidden() } }
     override fun onDestroy() { if (now === this) now = null; super.onDestroy() }
 
     // ---- layout
 
     private fun build() {
         Vols.init(this)
-        root = FrameLayout(this).apply { setBackgroundColor(C.card) }
+        root = FrameLayout(this).apply { background = C.photo?.let { Look.Back(it) } ?: android.graphics.drawable.ColorDrawable(C.card) }
         val col = column()
         top = FrameLayout(this); bottom = FrameLayout(this)
         tabs = LinearLayout(this)
@@ -122,11 +140,12 @@ class MainActivity : Activity() {
         setContentView(root)
         pager.addView(HomePane(this))
         ready = true
-        Prefs.tabs.forEach { pager.addView(FolderPane(this, it)) }
-        pager.show(0, false)
+        (kept ?: listOf(Vols.main)).forEach { pager.addView(FolderPane(this, it)) }
+        pager.show(keptAt, false)
+        if (reopenSettings) { reopenSettings = false; settings() }
         if (Jobs.current != null) tick()
         Thumbs.trim()
-        io.execute { Bin.purge(Vols.roots(), BIN_DAYS, System.currentTimeMillis()) }
+        io.execute { Bin.purge(Vols.roots(), Prefs.binDays, System.currentTimeMillis()) }
     }
 
     private fun page() {
@@ -183,9 +202,8 @@ class MainActivity : Activity() {
         return box
     }
 
-    private fun addTab(loc: String) { pager.addView(FolderPane(this, loc).apply { visibility = View.INVISIBLE }); pager.show(pager.childCount - 1, true); saveTabs() }
-    private fun closeTab(i: Int) { (pager.getChildAt(i) as? FolderPane)?.hidden(); pager.removeViewAt(i); pager.show(i - 1, false); saveTabs() }
-    fun saveTabs() { Prefs.tabs = panes().map { if (it.isFolder) it.loc else Vols.main } }
+    private fun addTab(loc: String) { pager.addView(FolderPane(this, loc).apply { visibility = View.INVISIBLE }); pager.show(pager.childCount - 1, true)  }
+    private fun closeTab(i: Int) { (pager.getChildAt(i) as? FolderPane)?.hidden(); pager.removeViewAt(i); pager.show(i - 1, false) }
 
     /** Opens a place in the current window, or in the first one when you're on Home. */
     fun open(loc: String) {
@@ -237,7 +255,7 @@ class MainActivity : Activity() {
     else bar(listOfNotNull(
         action(R.drawable.ic_copy, "Copy") { pick(f, false) }, action(R.drawable.ic_move, "Move") { pick(f, true) },
         action(R.drawable.ic_trash, "Delete") { delete(f) },
-        if (f.count == 1) action(R.drawable.ic_rename, "Rename") { rename(f) } else null,
+        action(R.drawable.ic_rename, "Rename") { if (f.count == 1) rename(f) else batchRename(f) },
         action(R.drawable.ic_dots, "More") { moreActions(f) }))
 
     private fun pasteBar() {
@@ -255,6 +273,14 @@ class MainActivity : Activity() {
             if (one != null && !one.isDir) Triple(R.drawable.ic_open, "Open with") { Media.open(this, one.file, true); f.clear() } else null,
             if (one != null && !f.isFolder) Triple(R.drawable.ic_folder, "Show in its folder") { f.clear(); f.go(one.dir) } else null,
             if (one?.isDir == true) Triple(R.drawable.ic_plus, "Open in a new window") { f.clear(); addTab(one.path) } else null,
+            if (l.all { !it.isDir && Packs.canOpen(it.name) }) Triple(R.drawable.ic_zip, "Extract") { extractBox(l, f.folder ?: l[0].dir) } else null,
+            Triple(R.drawable.ic_zip, "Zip") { zipBox(l, f.folder ?: l[0].dir) },
+            if (l.any { locked(it) }) Triple(R.drawable.ic_eye, if (l.any { it.hidden }) "Unhide" else "Decrypt") { unlock(l.filter { locked(it) }) } else null,
+            if (l.none { locked(it) }) Triple(R.drawable.ic_lock, "Encrypt") { lockBox(l, false) } else null,
+            if (l.none { locked(it) }) Triple(R.drawable.ic_hide, "Hide") { lockBox(l, true) } else null,
+            if (one != null && !one.isDir && Kinds.of(false, one.name) == FileKind.TEXT) Triple(R.drawable.ic_doc, "Edit text") { f.clear(); edit(one.file) } else null,
+            if (l.all { !it.isDir && it.ext in setOf("jpg", "jpeg", "png") }) Triple(R.drawable.ic_image, "Convert to WebP") { convertBox(l.map { it.file }) } else null,
+            if (one?.isDir == true) Triple(R.drawable.ic_image, "Photo Converter") { f.clear(); converter(one.path) } else null,
             if (l.all { it.isDir }) Triple(R.drawable.ic_star, "Add to bookmarks") { Prefs.marks = (Prefs.marks + l.map { it.path }).distinct(); f.clear(); toast("Added to your home screen") } else null,
             Triple(R.drawable.ic_info, "Details") { details(l) }))
     }
@@ -265,8 +291,8 @@ class MainActivity : Activity() {
         val f = files
         if (f == null) { showOnHome(); return }
         menu("", listOfNotNull(
-            if (f.isFolder) Triple(R.drawable.ic_newfolder, "New folder") { newFolder() } else null,
-            if (f.isFolder) Triple(R.drawable.ic_doc, "New text file") { newText() } else null,
+            if (f.folder != null) Triple(R.drawable.ic_newfolder, "New folder") { newFolder() } else null,
+            if (f.folder != null) Triple(R.drawable.ic_doc, "New text file") { newText() } else null,
             if (f.isFolder) Triple(R.drawable.ic_sort, "Sort by") { sortBox(f) } else null,
             Triple(R.drawable.ic_check, "Select by") { selectBy(f) },
             Triple(if (Prefs.list) R.drawable.ic_grid else R.drawable.ic_list, if (Prefs.list) "Grid view" else "List view") { f.toggleView() },
@@ -377,7 +403,9 @@ class MainActivity : Activity() {
         go(R.drawable.ic_clock, "Recent files", "recent:")
         c.put(View(this).apply { setBackgroundColor(C.line) }, h = 1, t = 10, b = 14)
         c.put(label("Tools", 14, true, C.sub), l = 4, b = 4)
-        go(R.drawable.ic_trash, "Recycle bin", "bin:"); go(R.drawable.ic_chart, "Storage analyzer", "size:${Vols.main}"); go(R.drawable.ic_search, "Search", "search:${Vols.main}")
+        go(R.drawable.ic_trash, "Recycle bin", "bin:"); go(R.drawable.ic_chart, "Storage analyzer", "size:${Vols.main}"); go(R.drawable.ic_copy, "Duplicate finder", "dup:")
+        c.put(menuRow(R.drawable.ic_image, "Photo Converter") { closeDrawer(); converter(null) }, h = 52)
+        c.put(menuRow(R.drawable.ic_gear, "Settings") { closeDrawer(); settings() }, h = 52)
         c.put(View(this).apply { setBackgroundColor(C.line) }, h = 1, t = 10, b = 6)
         c.put(Switch(this).apply {
             text = "Show hidden files"; textSize = 16f; setTextColor(C.text); isChecked = Prefs.hidden
@@ -396,13 +424,13 @@ class MainActivity : Activity() {
 
     // ---- making and renaming
 
-    private fun here(): FolderPane? = files?.takeIf { it.isFolder } ?: run { toast("Open a folder first"); null }
+    private fun here(): FolderPane? = files?.takeIf { it.folder != null } ?: run { toast("Open a folder first"); null }
     private fun newFolder() { val f = here() ?: return
-        ask("New folder", "New folder", "Create") { n -> Ops.badName(n) ?: File(f.loc, n).let { if (Ops.exists(it)) "This name is already used here" else if (!it.mkdir()) "Couldn't create the folder here" else { f.load(); null } } } }
+        ask("New folder", "New folder", "Create") { n -> Ops.badName(n) ?: File(f.folder!!, n).let { if (Ops.exists(it)) "This name is already used here" else if (!it.mkdir()) "Couldn't create the folder here" else { f.load(); null } } } }
     private fun newText() { val f = here() ?: return
-        ask("New text file", "note.txt", "Create", true) { n -> Ops.badName(n) ?: File(f.loc, n).let { try { if (it.createNewFile()) { f.load(); null } else "This name is already used here" } catch (e: Exception) { "Couldn't create the file here" } } } }
+        ask("New text file", "note.txt", "Create", true) { n -> Ops.badName(n) ?: File(f.folder!!, n).let { try { if (it.createNewFile()) { f.load(); edit(it); null } else "This name is already used here" } catch (e: Exception) { "Couldn't create the file here" } } } }
     private fun rename(f: FolderPane) { val e = f.selected().singleOrNull() ?: return
-        ask("Rename", e.name, "Rename", !e.isDir) { n -> try { val to = Ops.rename(e.file, n); Prefs.marks = Prefs.marks.map { if (it == e.path) to.path else it }; f.clear(); f.load(); null } catch (x: Exception) { x.message } } }
+        ask("Rename", e.name, "Rename", !e.isDir) { n -> try { val to = Ops.rename(e.file, n); if (Sizes.root != null) { Sizes.forget(e.path, e.size); io.execute { Sizes.add(to.path); main.post { if (f.loc.startsWith("size:")) f.load() } } }; Prefs.marks = Prefs.marks.map { if (it == e.path) to.path else it }; f.clear(); f.load(); null } catch (x: Exception) { x.message } } }
 
     // ---- copy, move, delete
 
@@ -410,11 +438,11 @@ class MainActivity : Activity() {
 
     private fun paste() {
         val f = here() ?: return
-        val dest = File(f.loc); val src = clip.map { File(it) }; val move = clipMove
+        val dest = File(f.folder!!); val src = clip.map { File(it) }; val move = clipMove
         val same = src.count { it.parent != dest.path && Ops.exists(File(dest, it.name)) }
         if (same == 0) { transfer(src, dest, Clash.KEEP, move); return }
         box("${Fmt.count(same)} already here") { d ->
-            put(label("Something with the same name is already in ${f.title}. What should happen?", 15, false, C.sub).apply { setLineSpacing(0f, 1.2f) }, b = 14)
+            put(label("Something with the same name is already in ${dest.name.ifEmpty { "this folder" }}. What should happen?", 15, false, C.sub).apply { setLineSpacing(0f, 1.2f) }, b = 14)
             fun o(s: String, bg: Int, fg: Int, c: Clash) = put(button(s, bg, fg) { d.dismiss(); transfer(src, dest, c, move) }, h = 48, b = 8)
             o("Keep both", C.accent, C.onAccent, Clash.KEEP); o("Replace (folders are merged)", C.soft, C.text, Clash.REPLACE); o("Skip these", C.soft, C.text, Clash.SKIP)
             put(button("Cancel", Color.TRANSPARENT, C.sub) { d.dismiss() }, h = 44)
@@ -424,12 +452,19 @@ class MainActivity : Activity() {
     private fun transfer(src: List<File>, dest: File, c: Clash, move: Boolean) {
         clip = emptyList(); sync()
         val verb = if (move) "Moving" else "Copying"
-        job(Progress(if (move) Work.MOVE else Work.COPY, "$verb ${Fmt.count(src.size)}"), { Ops.transfer(src, dest, c, move, it) }) { o ->
-            finish(o, if (move) "Moved" else "Copied")
+        job(Progress(if (move) Work.MOVE else Work.COPY, "$verb ${Fmt.count(src.size)}"), { p ->
+            val was = src.associate { it.path to if (it.isFile) it.length() else 0L }
+            val o = Ops.transfer(src, dest, c, move, p)
+            // Keep the analyzer right without a new scan. After a merge the numbers are too mixed, so that one scans again.
+            if (Sizes.root != null) { if (c == Clash.REPLACE || o.cancelled || o.failed.isNotEmpty()) Sizes.root = null else { was.forEach { (k, n) -> if (!Ops.exists(File(k))) Sizes.forget(k, n) }; o.touched.forEach { Sizes.add(it) } } }
+            o
+        }) { o ->
+            finish(o, if (move) "Moved" else "Copied", true)
         }
     }
 
-    private fun finish(o: Outcome, word: String, sizesOk: Boolean = false) {
+    fun finish(o: Outcome, word: String, sizesOk: Boolean = false) {
+        Sizes.quick.clear()
         if (!sizesOk) Sizes.root = null
         refresh()
         if (o.failed.isNotEmpty()) box("Some items had a problem") { d ->
@@ -443,10 +478,12 @@ class MainActivity : Activity() {
     private fun delete(f: FolderPane) {
         val l = f.selected()
         if (l.isEmpty()) return
-        box(if (l.size == 1) "Delete \"${l[0].name}\"?" else "Delete ${Fmt.count(l.size)}?") { d ->
+        val lost = if (f.loc == "dup:") Dups.groups.count { g -> val x = g.filter { Ops.exists(it.file) }; x.isNotEmpty() && x.all { e -> l.any { it.path == e.path } } } else 0
+        box(if (l.size == 1) "Delete \"${l[0].shown}\"?" else "Delete ${Fmt.count(l.size)}?") { d ->
             var forever = false
             val note = put(label("", 15, false, C.sub).apply { setLineSpacing(0f, 1.25f) }, b = 8)
-            fun say() { note.text = if (forever) "This can't be undone. The space is freed right away." else "Goes to the recycle bin, where you can restore it for $BIN_DAYS days." }
+            fun say() { note.text = if (forever) "This can't be undone. The space is freed right away." else "Goes to the recycle bin, where you can restore it for ${Prefs.binDays} days." }
+            if (lost > 0) put(label("Careful: for ${Fmt.count(lost, "file")} you ticked every copy, so none would be left.", 15, true, C.warn).apply { setLineSpacing(0f, 1.2f) }, b = 8)
             say(); put(tick("Delete forever") { forever = it; say() })
             buttons(button("Cancel", C.soft, C.text) { d.dismiss() }, button("Delete", C.RED, Color.WHITE) {
                 d.dismiss(); f.clear()
@@ -459,7 +496,7 @@ class MainActivity : Activity() {
             })
         }
     }
-    private fun toBin(l: List<Entry>, p: Progress): Outcome {
+    fun toBin(l: List<Entry>, p: Progress): Outcome {
         val o = Outcome(); p.fileTotal = l.size
         for (e in l) {
             if (p.cancel) { o.cancelled = true; break }
@@ -507,9 +544,24 @@ class MainActivity : Activity() {
 
     // ---- jobs and the loading box
 
-    private fun job(p: Progress, work: (Progress) -> Outcome, after: MainActivity.(Outcome) -> Unit) {
+    fun job(p: Progress, work: (Progress) -> Outcome, after: MainActivity.(Outcome) -> Unit) {
         Jobs.run(p) { val o = work(p); main.post { now?.after(o) } }
         main.postDelayed({ if (!p.finished && !isFinishing) jobBox(p) }, 500)
+    }
+
+    fun scanDups(done: () -> Unit) {
+        val p = Progress(Work.SCAN, "Looking for duplicates")
+        Jobs.run(p) { try { Dups.scan(Vols.roots(), Prefs.hidden, p) } catch (e: Cancelled) {}; main.post(done) }
+        main.postDelayed({ if (!p.finished && !isFinishing) jobBox(p) }, 350)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        val u = data?.data
+        if (code == 7 && result == RESULT_OK && u != null) {
+            toast("Setting your background…")
+            io.execute { val ok = Look.set(this, u); main.post { if (ok) { Prefs.photo = true; Prefs.colours.firstOrNull()?.let { Prefs.accent = it }; reopenSettings = true; recreate() } else toast("This picture couldn't be used") } }
+        }
     }
 
     fun scan(path: String, done: () -> Unit) {
@@ -518,7 +570,7 @@ class MainActivity : Activity() {
         main.postDelayed({ if (!p.finished && !isFinishing) jobBox(p) }, 350)
     }
 
-    private fun jobBox(p: Progress) {
+    fun jobBox(p: Progress) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
         try { startForegroundService(Intent(this, JobService::class.java)) } catch (_: Exception) {}
         val percent = label("", 26, true); val amount = label("", 14, false, C.sub); val bar = BarView(this).apply { live = true }

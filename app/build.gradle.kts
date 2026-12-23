@@ -11,8 +11,9 @@ android {
         applicationId = "com.eazaz.ezexplorer"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // The same key every time, so a new version installs over the old one and keeps your settings.
@@ -34,10 +35,20 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging {
+        resources { excludes += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES", "META-INF/*.md") }
+    }
     lint {
         checkReleaseBuilds = false
         abortOnError = false
     }
+}
+
+dependencies {
+    // ZIP files, with passwords
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
+    // RAR (old and new), 7z, tar and others: the 7-Zip engine
+    implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
 }
 
 kotlin {

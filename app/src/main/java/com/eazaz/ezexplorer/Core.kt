@@ -17,6 +17,9 @@ class Entry(@JvmField val dir: String, @JvmField val name: String, @JvmField @Vo
     @JvmField @Volatile var note: String? = null
     @JvmField @Volatile var share = -1f
     @JvmField var tag: Any? = null
+    /** The real name of a locked item with a hidden name, once the vault is open. */
+    @JvmField @Volatile var label: String? = null
+    val shown: String get() = label ?: name
     val path: String get() = if (dir == "/") "/$name" else "$dir/$name"
     val file: File get() = File(dir, name)
     val hidden: Boolean get() = name.startsWith(".")
