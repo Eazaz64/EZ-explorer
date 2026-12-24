@@ -51,9 +51,9 @@ object Art {
     fun clear() = map.clear()
     fun get(c: Context, res: Int, color: Int): Drawable = map.getOrPut(res.toLong() shl 32 or (color.toLong() and 0xFFFFFFFFL)) { c.icon(res, color) }
     fun color(k: FileKind) = when (k) {
-        FileKind.PDF -> 0xFFB8392C; FileKind.IMAGE -> 0xFF8A5A00; FileKind.VIDEO -> 0xFF7A3F8F; FileKind.AUDIO -> 0xFFA02C5C
-        FileKind.ARCHIVE -> 0xFF3D5A99; FileKind.DOC -> 0xFF1F5FA8; FileKind.TEXT -> 0xFF4D6B63; FileKind.APK -> 0xFF2E7D46
-        else -> 0xFF70817B
+        FileKind.PDF -> 0xFFD8412F; FileKind.IMAGE -> 0xFFB06A00; FileKind.VIDEO -> 0xFF8A45B5; FileKind.AUDIO -> 0xFFC2376F
+        FileKind.ARCHIVE -> 0xFF3565C4; FileKind.DOC -> 0xFF0F7C6E; FileKind.TEXT -> 0xFF566270; FileKind.APK -> 0xFF23804A
+        else -> 0xFF5E6E80
     }.toInt()
     fun glyph(e: Entry): Int = if (Vols.all.none { it.first == e.dir }) 0 else when (e.name) {
         "DCIM" -> R.drawable.ic_camera; "Download" -> R.drawable.ic_download; "Movies" -> R.drawable.ic_video
@@ -84,18 +84,24 @@ class IconPainter(private val c: Context) {
             }
             return
         }
-        val hh = h * .88f; val ww = hh * 48 / 41
-        val l = (x + (w - ww) / 2).toInt(); val tp = (y + (h - hh) / 2).toInt()
-        val kind = Kinds.of(e.isDir, e.name)
-        val d = Art.get(c, if (e.isDir) R.drawable.shape_folder else R.drawable.shape_file, if (e.isDir) C.folder else Art.color(kind))
-        d.setBounds(l, tp, (l + ww).toInt(), (tp + hh).toInt()); d.draw(cv)
+        // Drawn on a 60 x 50 sheet: folder back, paper, front, or a page with a coloured label.
+        val k = minOf(w / 60f, h / 50f)
+        val l = x + (w - 60 * k) / 2; val tp = y + (h - 50 * k) / 2
+        fun put(res: Int, color: Int) { val d = Art.get(c, res, color); d.setBounds(l.toInt(), tp.toInt(), (l + 60 * k).toInt(), (tp + 50 * k).toInt()); d.draw(cv) }
         if (e.isDir) {
+            put(R.drawable.folder_back, C.folderBack); put(R.drawable.folder_paper, 0xFFFDFAF6.toInt()); put(R.drawable.folder_front, C.folder)
             val g = Art.glyph(e)
-            if (g != 0) { val q = Art.get(c, g, C.glyph); val s = (hh * .2f).toInt(); val cx = (l + ww / 2).toInt(); val cy = (tp + hh * .56f).toInt(); q.setBounds(cx - s, cy - s, cx + s, cy + s); q.draw(cv) }
+            if (g != 0) { val q = Art.get(c, g, C.glyph); val s = 9.5f * k; val cx = l + 30 * k; val cy = tp + 31 * k; q.setBounds((cx - s).toInt(), (cy - s).toInt(), (cx + s).toInt(), (cy + s).toInt()); q.draw(cv) }
         } else {
+            val color = Art.color(Kinds.of(false, e.name)); val page = if (C.dark) 0xFFF4F1EE.toInt() else Color.WHITE
+            put(R.drawable.file_page, page); if (!C.dark) put(R.drawable.file_edge, 0xFFCFC8C1.toInt())
+            put(R.drawable.file_fold, C.mix(page, color, .45f)); put(R.drawable.file_lines, 0xFFC4BDB6.toInt())
             val s = e.ext.uppercase().take(4)
-            t.textSize = hh * if (s.length > 3) .2f else .24f
-            cv.drawText(s, l + ww * .48f, tp + hh * .5f, t)
+            if (s.isNotEmpty()) {
+                r.set(l + 8 * k, tp + 25 * k, l + 41 * k, tp + 40 * k); p.color = color; cv.drawRoundRect(r, 4 * k, 4 * k, p)
+                t.textSize = k * if (s.length > 3) 9f else 10.5f
+                cv.drawText(s, l + 24.5f * k, tp + 32.5f * k - (t.ascent() + t.descent()) / 2, t)
+            }
         }
     }
 }
@@ -127,6 +133,7 @@ class FileCell(c: Context) : View(c) {
 
     /** shared = how many letters at the start are the same as in the item before or after. */
     fun bind(x: Entry, m: Int, choosing: Boolean, on: Boolean, shared: Int) {
+        if (alpha != 1f || translationX != 0f || translationY != 0f || scaleX != 1f && e !== x) { animate().cancel(); alpha = 1f; translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f }
         val same = e === x && mode == m && shownName == x.shown && this.shared == shared
         this.shared = shared; shownName = x.shown
         if (mode != m) requestLayout()
@@ -145,16 +152,26 @@ class FileCell(c: Context) : View(c) {
         invalidate()
     }
     private fun date(t: Long) = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t))
-    fun mark(choosing: Boolean, on: Boolean) { if (this.choosing != choosing || this.on != on) { this.choosing = choosing; this.on = on; text = if (mode == GRID) text else null; isSelected = on; invalidate() } }
+    fun mark(choosing: Boolean, on: Boolean) { if (this.choosing != choosing || this.on != on) { if (this.on != on && Motion.on) popAt = android.os.SystemClock.uptimeMillis(); this.choosing = choosing; this.on = on; text = if (mode == GRID) text else null; isSelected = on; invalidate() } }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), if (mode == GRID) (if (gridH > 0) gridH else context.dp(98)) else if (listH > 0) listH else context.dp(64))
 
+    private var popAt = 0L
+
+    /** A folder or file gives way slightly under your finger. */
+    override fun setPressed(pressed: Boolean) {
+        val was = isPressed; super.setPressed(pressed)
+        if (was != pressed && Motion.on) animate().scaleX(if (pressed) .94f else 1f).scaleY(if (pressed) .94f else 1f).setDuration(Motion.ms(80)).start()
+    }
+
     private fun dot(cv: Canvas, cx: Float, cy: Float) {
-        val s = context.dp(12).toFloat()
+        val t = (android.os.SystemClock.uptimeMillis() - popAt) / Motion.ms(130).coerceAtLeast(1).toFloat()
+        val k0 = if (popAt == 0L || t >= 1f) { popAt = 0; 1f } else { postInvalidateOnAnimation(); .55f + .45f * Motion.curve.getInterpolation(t) }
+        val s = context.dp(12) * k0
         p.style = Paint.Style.FILL; p.color = if (on) C.accent else C.card; cv.drawCircle(cx, cy, s, p)
         p.style = Paint.Style.STROKE; p.strokeWidth = context.dp(2).toFloat(); p.color = if (on) C.card else C.sub; cv.drawCircle(cx, cy, s - p.strokeWidth / 2, p)
         p.style = Paint.Style.FILL
-        if (on) { val d = Art.get(context, R.drawable.ic_check, C.onAccent); val k = context.dp(8); d.setBounds((cx - k).toInt(), (cy - k).toInt(), (cx + k).toInt(), (cy + k).toInt()); d.draw(cv) }
+        if (on) { val d = Art.get(context, R.drawable.ic_check, C.onAccent); val k = context.dp(8) * k0; d.setBounds((cx - k).toInt(), (cy - k).toInt(), (cx + k).toInt(), (cy + k).toInt()); d.draw(cv) }
     }
 
     private fun fit(w: Int, lines: Int, align: Layout.Alignment): StaticLayout {
@@ -280,6 +297,9 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
     private val info = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
     private var watch: FileObserver? = null
     private val head = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
+    /** A soft copy of the last list, shown for a moment while the new one comes in. */
+    private val ghost = android.widget.ImageView(act).apply { visibility = GONE; scaleType = android.widget.ImageView.ScaleType.FIT_XY }
+    private var entering = 0
     private val empty = act.label("", 15, false, C.sub).apply { gravity = Gravity.CENTER; setPadding(act.dp(32), 0, act.dp(32), 0) }
     private val grid = FilesGrid(act)
     private var counter: TextView? = null
@@ -339,7 +359,7 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
             }
             onPass = { i -> items.getOrNull(i)?.let { if (sel.add(it.path)) marks() } }
         }
-        f.addView(grid, FrameLayout.LayoutParams(FILL, FILL)); f.addView(empty, FrameLayout.LayoutParams(FILL, FILL))
+        f.addView(ghost, FrameLayout.LayoutParams(FILL, FILL)); f.addView(grid, FrameLayout.LayoutParams(FILL, FILL)); f.addView(empty, FrameLayout.LayoutParams(FILL, FILL))
         put(f, h = 0, weight = 1f)
         header(); load()
     }
@@ -366,11 +386,59 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
 
     fun go(to: String, remember: Boolean = true) {
         if (to == loc) { load(); return }
+        leave(remember && !loc.startsWith("$to/"))
         if (remember) stack += loc
         place[loc] = grid.firstVisiblePosition
         loc = to; stamp = 0; sel.clear(); empty.text = ""; query = if (to.startsWith("search:")) query else ""
         unwatch(); items = emptyList(); adapter.notifyDataSetChanged(); empty.text = ""
         header(); columns(); load(); watch(); act.sync()
+    }
+
+    // ---- movement. Loading starts at the tap and never waits for any of this.
+
+    private fun leave(deeper: Boolean) {
+        if (!Motion.on || visibility != VISIBLE || !isShown || grid.width == 0 || grid.childCount == 0) return
+        try {
+            // Half size is enough for something that fades away, and it's four times quicker to make.
+            val b = Bitmap.createBitmap(maxOf(1, grid.width / 2), maxOf(1, grid.height / 2), Bitmap.Config.ARGB_8888)
+            Canvas(b).apply { scale(.5f, .5f); grid.draw(this) }
+            ghost.animate().cancel(); ghost.setImageBitmap(b); ghost.visibility = VISIBLE; ghost.alpha = 1f; ghost.scaleX = 1f; ghost.scaleY = 1f
+            val k = if (deeper) 1.07f else .94f
+            ghost.animate().alpha(0f).scaleX(k).scaleY(k).setDuration(Motion.ms(130)).withEndAction { ghost.visibility = GONE; ghost.setImageDrawable(null) }.start()
+        } catch (_: Throwable) { ghost.visibility = GONE; return }
+        entering = if (deeper) 1 else -1
+        grid.animate().cancel(); grid.alpha = 0f
+        grid.postDelayed({ arrive() }, 400)          // never stay invisible, whatever happens
+    }
+    private fun arrive() {
+        if (entering == 0) return
+        val k = if (entering > 0) .93f else 1.06f
+        entering = 0
+        grid.scaleX = k; grid.scaleY = k
+        grid.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.ms(200)).setInterpolator(Motion.curve).withLayer().start()
+    }
+    private fun cells() = (0 until grid.childCount).mapNotNull { i -> (grid.getChildAt(i) as? FileCell)?.let { c -> items.getOrNull(grid.firstVisiblePosition + i)?.let { it.path to c } } }
+
+    /** The ticked items fade away while they're being deleted. */
+    fun vanish() { if (Motion.on) cells().forEach { (p, c) -> if (p in sel) c.animate().alpha(0f).scaleX(.85f).scaleY(.85f).setDuration(Motion.ms(160)).start() } }
+
+    /** After something was added or removed, the others slide to their new places. */
+    private fun slide(change: () -> Unit) {
+        if (!Motion.on || !isShown || entering != 0 || items.size > 3000 || grid.childCount == 0) { change(); return }
+        val old = HashMap<String, FloatArray>(); cells().forEach { (p, c) -> old[p] = floatArrayOf(c.x, c.y) }
+        val had = items.mapTo(HashSet()) { it.path }
+        change()
+        grid.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                grid.viewTreeObserver.removeOnPreDrawListener(this)
+                cells().forEach { (p, c) ->
+                    val o = old[p]
+                    if (o != null) { c.translationX = o[0] - c.left; c.translationY = o[1] - c.top } else if (p !in had) c.alpha = 0f else return@forEach
+                    if (c.translationX != 0f || c.translationY != 0f || c.alpha < 1f) c.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.ms(200)).setInterpolator(Motion.curve).start()
+                }
+                return true
+            }
+        })
     }
 
     override fun back(): Boolean {
@@ -439,7 +507,7 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
             loc == "dup:" -> info.put(act.pill("Scan again", false) { Dups.ready = false; load() }, WRAP, 32, r = 6)
             mode != FileCell.LIST || Prefs.list && !loc.startsWith("recent:") -> if (loc != "big:") {
                 if (isFolder) {
-                    val b = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL; background = act.press(act.round(C.soft, 10), 10); setPadding(act.dp(10), 0, act.dp(12), 0); contentDescription = "Sort by"; setOnClickListener { act.sortBox(this@FolderPane) } }
+                    val b = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL; background = act.press(act.round(if (C.photo != null) C.card else C.soft, 16), 16); setPadding(act.dp(12), 0, act.dp(12), 0); contentDescription = "Sort by"; setOnClickListener { act.sortBox(this@FolderPane) } }
                     b.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_sort, C.accent)) }, 18, 18, r = 6); b.put(act.label(sortName(), 14, true), WRAP)
                     info.put(b, WRAP, 32)
                 }
@@ -473,11 +541,13 @@ class FolderPane(act: MainActivity, start: String) : Pane(act) {
 
     private fun show(l: List<Entry>, note: String = "This folder is empty") {
         val first = items.isEmpty()
+        if (!first && l.size != items.size && l.isNotEmpty() && !choosing) { slide { items = l; adapter.notifyDataSetChanged() }; empty.text = ""; showCount(); act.sync(); return }
         items = l
         if (sel.isNotEmpty()) { val now = l.mapTo(HashSet()) { it.path }; sel.retainAll(now) }
         adapter.notifyDataSetChanged()
         empty.text = if (l.isEmpty()) note else ""
         if (first) place.remove(loc)?.let { grid.setSelection(it) }
+        arrive()
         showCount(); act.sync()
     }
     private fun showCount() { counter?.text = if (loc.startsWith("size:")) Fmt.size(Sizes.dirs[path]?.bytes ?: 0) + ", largest first" else if (loc == "dup:") Fmt.count(items.size, "copy").replace("copys", "copies") else Fmt.count(items.size) + if (items.size >= MAX && !isFolder) " (newest)" else "" }
@@ -645,15 +715,16 @@ class Pager(c: Context) : FrameLayout(c) {
 
     fun show(i: Int, smooth: Boolean) {
         val from = at; at = i.coerceIn(0, childCount - 1)
+        val time = Motion.ms(220)
         val a = getChildAt(from); val b = getChildAt(at)
         for (k in 0 until childCount) getChildAt(k).let { v -> v.animate().cancel(); if (v !== a && v !== b) v.visibility = INVISIBLE }
         b.visibility = VISIBLE
-        if (!smooth || a === b || width == 0) { b.translationX = 0f; if (a !== b) a?.visibility = INVISIBLE }
+        if (!smooth || time == 0L || a === b || width == 0) { b.translationX = 0f; if (a !== b) a?.let { it.translationX = 0f; it.visibility = INVISIBLE } }
         else {
             val dir = if (at > from) 1 else -1
             if (b.translationX * dir <= 0f || abs(b.translationX) > width) b.translationX = (dir * width).toFloat()
-            b.animate().translationX(0f).setDuration(180).withEndAction(null).start()
-            a.animate().translationX((-dir * width).toFloat()).setDuration(180).withEndAction { if (getChildAt(at) !== a) a.visibility = INVISIBLE }.start()
+            b.animate().translationX(0f).setDuration(time).setInterpolator(Motion.curve).withEndAction(null).start()
+            a.animate().translationX((-dir * width).toFloat()).setDuration(time).setInterpolator(Motion.curve).withEndAction { if (getChildAt(at) !== a) a.visibility = INVISIBLE }.start()
         }
         onPage?.invoke(at)
     }
@@ -685,8 +756,8 @@ class Pager(c: Context) : FrameLayout(c) {
                 val far = abs(dx) > width * .35f || abs(v) > context.dp(500) && v * dx > 0
                 if (next != null && far && e.actionMasked == MotionEvent.ACTION_UP) show(at + if (dx < 0) 1 else -1, true)
                 else {
-                    me.animate().translationX(0f).setDuration(150).start()
-                    next?.animate()?.translationX((if (dx < 0) width else -width).toFloat())?.setDuration(150)?.withEndAction { if (getChildAt(at) !== next) next.visibility = INVISIBLE }?.start()
+                    me.animate().translationX(0f).setDuration(Motion.ms(150)).start()
+                    next?.animate()?.translationX((if (dx < 0) width else -width).toFloat())?.setDuration(Motion.ms(150))?.withEndAction { if (getChildAt(at) !== next) next.visibility = INVISIBLE }?.start()
                 }
             }
         }
@@ -736,12 +807,12 @@ class HomePane(act: MainActivity) : Pane(act) {
         val full = part > .9f
         val c = act.column().apply { background = act.press(act.round(C.card, 18), 18); setPadding(act.dp(18), act.dp(15), act.dp(18), act.dp(15)); setOnClickListener { act.open(v.first) } }
         val top = LinearLayout(act).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.put(act.label(v.second, 15, true), 0, WRAP, 1f); top.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_right, C.sub)) }, 20, 20)
+        top.put(act.tile(if (v.first == Vols.main) R.drawable.ic_phone else R.drawable.ic_sd, 40), 40, 40, r = 12); top.put(act.label(v.second, 16, true), 0, WRAP, 1f); top.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.ic_right, C.sub)) }, 20, 20)
         c.put(top); c.put(act.label("${Fmt.size(free)} free", 27, true), t = 6)
-        c.put(BarView(act, if (full) C.warn else C.accent).apply { this.part = part }, h = 9, t = 11)
+        c.put(BarView(act, if (full) C.warn else C.accent).apply { this.part = part }, h = 12, t = 11)
         val b = LinearLayout(act)
         b.put(act.label("${Fmt.size(total - free)} used of ${Fmt.size(total)}", 13, false, C.sub), 0, WRAP, 1f)
-        b.put(act.label("${(part * 100).toInt()}% full", 13, true, if (full) C.warn else C.sub), WRAP)
+        b.put(act.label("${(part * 100).toInt()}% full", 13, true, if (full) C.warn else C.accent), WRAP)
         c.put(b, t = 9); col.put(c, b = 14)
     }
 
@@ -749,9 +820,9 @@ class HomePane(act: MainActivity) : Pane(act) {
         val r = LinearLayout(act).apply { background = act.round(C.card, 18); setPadding(act.dp(4), act.dp(4), act.dp(4), act.dp(4)) }
         l.forEach { (res, s, go) ->
             val i = act.column().apply { gravity = Gravity.CENTER; background = act.press(null, 14); setOnClickListener { go() } }
-            i.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(res, C.accent)) }, 24, 24)
+            i.put(act.tile(res, if (l.size > 4) 38 else 44), if (l.size > 4) 38 else 44, if (l.size > 4) 38 else 44)
             i.put(act.label(s, 11.5f).apply { isSingleLine = true }, WRAP, t = 5)
-            r.put(i, 0, 60, 1f)
+            r.put(i, 0, 82, 1f)
         }
         col.put(r, b = 14)
     }
@@ -765,7 +836,7 @@ class HomePane(act: MainActivity) : Pane(act) {
                 setOnClickListener { act.open(m) }
                 setOnLongClickListener { act.menu(File(m).name, listOf(Triple(R.drawable.ic_trash, "Remove bookmark") { Prefs.marks = Prefs.marks - m; reload() })); true }
             }
-            c.put(android.widget.ImageView(act).apply { setImageDrawable(act.icon(R.drawable.shape_folder, C.accent)) }, 20, 17, r = 8)
+            c.put(FolderIcon(act), 30, 25, r = 8)
             c.put(act.label(File(m).name, 14), WRAP); r.put(c, WRAP, 48, r = 8)
         }
         r.put(act.iconButton(R.drawable.ic_plus, "Add bookmark", C.sub) { act.toast("Hold a folder, then choose More > Add to bookmarks") }.apply { background = act.press(act.round(Color.TRANSPARENT, 14, C.line)) }, 48, 48)

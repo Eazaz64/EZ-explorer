@@ -26,4 +26,5 @@ Keep the repository private, because anyone with that key could make an update f
 | Packs.kt | ZIP, RAR, 7z and tar |
 | Tools.kt | Duplicates, batch rename, random photo picking |
 | Photo.kt | JPG and PNG to WebP |
+| Look.kt | Palettes, icon colours, animation times |
 | JobService.kt | Keeps long jobs running in the background |

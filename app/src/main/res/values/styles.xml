@@ -4,6 +4,31 @@
     <style name="AppTheme" parent="android:Theme.DeviceDefault.DayNight">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
-        <item name="android:colorAccent">#FF0B6B58</item>
+        <item name="android:colorAccent">#FFFFB066</item>
+    </style>
+    <style name="Motion" parent="" />
+    <style name="Motion.Pop" parent="">
+        <item name="android:windowEnterAnimation">@anim/pop_in</item>
+        <item name="android:windowExitAnimation">@anim/pop_out</item>
+    </style>
+    <style name="Motion.PopSlow" parent="">
+        <item name="android:windowEnterAnimation">@anim/pop_in_slow</item>
+        <item name="android:windowExitAnimation">@anim/pop_out_slow</item>
+    </style>
+    <style name="Motion.Sheet" parent="">
+        <item name="android:windowEnterAnimation">@anim/sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out</item>
+    </style>
+    <style name="Motion.SheetSlow" parent="">
+        <item name="android:windowEnterAnimation">@anim/sheet_in_slow</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out_slow</item>
+    </style>
+    <style name="Motion.Page" parent="">
+        <item name="android:windowEnterAnimation">@anim/page_in</item>
+        <item name="android:windowExitAnimation">@anim/page_out</item>
+    </style>
+    <style name="Motion.PageSlow" parent="">
+        <item name="android:windowEnterAnimation">@anim/page_in_slow</item>
+        <item name="android:windowExitAnimation">@anim/page_out_slow</item>
     </style>
 </resources>

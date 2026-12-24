@@ -96,6 +96,9 @@ object Thumbs {
         return out
     }
 
+    fun size() = dir.listFiles()?.sumOf { it.length() } ?: 0L
+    fun clear() { mem.evictAll(); none.evictAll(); dir.listFiles()?.forEach { it.delete() } }
+
     /** Keeps the saved pictures under about 150 MB. */
     fun trim() = pool.execute {
         val f = dir.listFiles() ?: return@execute

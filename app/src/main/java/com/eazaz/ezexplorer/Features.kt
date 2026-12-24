@@ -13,7 +13,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 import java.io.File
 import java.io.IOException
@@ -447,24 +446,28 @@ fun MainActivity.settings(): Dialog = screen("Settings") { d ->
         row("Columns", "Grid view, phone held upright", stepper(2, 8, Prefs.cols) { Prefs.cols = it; redo() })
         row("Rows", "Grid view. Fewer rows make bigger pictures", stepper(3, 12, Prefs.rows) { Prefs.rows = it; redo() })
         row("Rows in list view", "", stepper(5, 14, Prefs.listRows) { Prefs.listRows = it; redo() })
-        row("List view", "Off shows a grid", Switch(context).apply { isChecked = Prefs.list; setOnCheckedChangeListener { _, _ -> files?.toggleView() ?: run { Prefs.list = !Prefs.list; panes().forEach { it.layoutChanged() } } } })
-        row("Show hidden files", "", Switch(context).apply { isChecked = Prefs.hidden; setOnCheckedChangeListener { _, v -> Prefs.hidden = v; FolderPane.forget(); refresh() } })
+        row("List view", "Off shows a grid", toggle().apply { isChecked = Prefs.list; setOnCheckedChangeListener { _, _ -> files?.toggleView() ?: run { Prefs.list = !Prefs.list; panes().forEach { it.layoutChanged() } } } })
+        row("Show hidden files", "", toggle().apply { isChecked = Prefs.hidden; setOnCheckedChangeListener { _, v -> Prefs.hidden = v; FolderPane.forget(); refresh() } })
 
         head("Look")
         name("Theme"); choose(listOf("Follow phone", "Light", "Dark"), Prefs.theme) { Prefs.theme = it; again() }
-        name("Colour" + if (Prefs.photo && Prefs.colours.isNotEmpty()) " (the first ones are from your picture)" else "")
+        name("Palette"); val sets = choose(palettes, if (Prefs.tint != 0) -1 else Prefs.palette) { Prefs.palette = it; Prefs.tint = 0; again() }
+        sets.forEachIndexed { i, v -> val q = paletteOf(i, C.dark); if (!v.isSelected) { v.background = press(round(q.card.toInt(), 12, q.accent.toInt()), 12); v.setTextColor(C.readable(q.accent.toInt(), q.card.toInt(), C.dark)) } }
+        name("Or your own colour" + if (Prefs.photo && Prefs.colours.isNotEmpty()) " (the first ones are from your picture)" else "")
         val r = LinearLayout(context)
-        ((if (Prefs.photo) Prefs.colours else emptyList()) + listOf(C.GREEN, 0xFF1F5FC4.toInt(), 0xFF6A3FB5.toInt(), 0xFFB5386B.toInt(), 0xFFB4541A.toInt(), 0xFF3F4A54.toInt())).distinct().take(8).forEach { c ->
-            r.put(View(context).apply { background = press(round(C.readable(c, C.card, C.dark), 22, if (c == Prefs.accent) C.text else 0), 22); contentDescription = "Colour"; setOnClickListener { Prefs.accent = c; again() } }, 40, 40, r = 4)
+        ((if (Prefs.photo) Prefs.colours else emptyList()) + listOf(0xFF1E9E7A.toInt(), 0xFF1F5FC4.toInt(), 0xFF6A3FB5.toInt(), 0xFFB5386B.toInt(), 0xFFB4541A.toInt(), 0xFF3F4A54.toInt())).distinct().take(8).forEach { c ->
+            r.put(View(context).apply { background = press(round(C.readable(c, C.card, C.dark), 22, if (c == Prefs.tint) C.text else 0), 22); contentDescription = "Colour"; setOnClickListener { Prefs.tint = c; again() } }, 40, 40, r = 4)
         }
         put(r)
         row("Background picture", "The app takes its colour from it", LinearLayout(context).apply {
-            if (Prefs.photo) put(pill("Remove", false) { Prefs.photo = false; Prefs.accent = C.GREEN; Look.clear(this@settings); again() }, WRAP, 40, r = 8)
+            if (Prefs.photo) put(pill("Remove", false) { Prefs.photo = false; if (Prefs.tint in Prefs.colours) Prefs.tint = 0; Look.clear(this@settings); again() }, WRAP, 40, r = 8)
             put(pill(if (Prefs.photo) "Change" else "Choose", true) {
                 d.dismiss()
                 try { @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 7) } catch (e: Exception) { toast("No app to choose a picture") }
             }, WRAP, 40)
         })
+
+        name("Animations"); choose(listOf("Off", "Fast", "Smooth"), Prefs.motion) { Prefs.motion = it }
 
         head("Recycle bin")
         name("Empty automatically after"); val days = listOf(7, 30, 90)
@@ -472,12 +475,13 @@ fun MainActivity.settings(): Dialog = screen("Settings") { d ->
 
         head("Hide and encrypt")
         row("Master password", if (Prefs.vault == null) "Not set yet" else "Needed for hidden and encrypted files", pill(if (Prefs.vault == null) "Set" else "Change", false) { if (Prefs.vault == null) newPassword { d.dismiss(); settings() } else { Vault.lock(); vault { newPassword { toast("New password saved") } } } })
-        if (Prefs.vault != null && Finger.possible(this@settings)) row("Fingerprint", "", Switch(context).apply {
+        if (Prefs.vault != null && Finger.possible(this@settings)) row("Fingerprint", "", toggle().apply {
             isChecked = Prefs.finger != null
             setOnCheckedChangeListener { s, v -> if (!v) Prefs.finger = null else if (Prefs.finger == null) { s.isChecked = false; askForFinger { s.isChecked = Prefs.finger != null } } }
         })
         if (Vault.unlocked) put(button("Lock now", C.soft, C.text) { Vault.lock(); FolderPane.forget(); refresh(); d.dismiss() }, h = 46, t = 8)
-        put(label("EZ Explorer 2.0", 13, false, C.sub).apply { gravity = Gravity.CENTER }, t = 26, b = 8)
+        head("App")
+        put(menuRow(R.drawable.ic_info, "About EZ Explorer") { about() }, h = 58, b = 10)
     }
 }
 
@@ -487,4 +491,44 @@ private fun MainActivity.askForFinger(done: () -> Unit) = box("Turn on fingerpri
         val pw = f.text.toString()
         io.execute { val ok = Vault.unlock(pw.toCharArray(), Prefs.vault!!); main.post { if (ok) { d.dismiss(); Finger.save(this@askForFinger, pw, done) } else err.text = "Wrong password" } }
     })
+}
+
+// ---------------------------------------------------------------- about
+
+private val news = listOf(
+    "2.1" to "New colours and icons with three palettes. Smooth movement when you open folders, change tabs and delete. This About page.",
+    "2.0" to "Zip, RAR and 7z, Hide and Encrypt, Photo Converter, duplicate finder, batch rename, text editor, background picture, rows and columns.",
+    "1.0" to "The first version: fast folders, windows, hold-and-drag selection, Select by, recycle bin and storage analyzer.")
+private const val LICENCES = "zip4j, by Srikanth Reddy Lingala\nApache License 2.0\n\n7-Zip-JBinding-4Android, with 7-Zip by Igor Pavlov\nGNU LGPL 2.1 or later. The RAR part also follows the unRAR restriction: it may not be used to build a program that makes RAR files."
+
+fun MainActivity.about(): Dialog = screen("About") { d ->
+    scroller {
+        gravity = Gravity.CENTER_HORIZONTAL
+        put(android.widget.ImageView(context).apply { setImageDrawable(getDrawable(applicationInfo.icon)) }, 104, 104, t = 14, b = 16)
+        put(label("EZ Explorer", 26, true), WRAP, b = 7)
+        put(label("Fast, simple file manager", 15, false, C.sub), WRAP, b = 12)
+        put(label("Version " + packageManager.getPackageInfo(packageName, 0).versionName, 13, true, C.onAccent).apply { background = round(C.accent, 15); gravity = Gravity.CENTER; setPadding(dp(14), 0, dp(14), 0) }, WRAP, 30, b = 22)
+        fun card(build: LinearLayout.() -> Unit) = put(column().apply { background = round(C.card, 20); setPadding(dp(14), dp(6), dp(14), dp(6)); build() }, b = 14)
+        fun LinearLayout.line(res: Int, s: String, sub: String, click: (() -> Unit)? = null): TextView {
+            val r = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); if (click != null) { background = press(null, 12); setOnClickListener { click() } } }
+            val c = column(); c.put(label(s, 16, true)); val t = c.put(label(sub, 14, false, C.sub), t = 4)
+            r.put(tile(res, 40), 40, 40, r = 14); r.put(c, 0, WRAP, 1f); put(r); return t
+        }
+        card {
+            line(R.drawable.ic_code, "Made by", "Eazaz Ahamad")
+            line(R.drawable.ic_mail, "Email", "eazazahamad64@gmail.com") {
+                try { startActivity(Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:eazazahamad64@gmail.com?subject=" + android.net.Uri.encode("EZ Explorer")))) } catch (e: Exception) { toast("No email app found") }
+            }
+            line(R.drawable.ic_lock, "Private", "No ads, no account, no internet access")
+            line(R.drawable.ic_clock, "What's new", "Changes in each version") { box("What's new") { b -> news.forEach { (v, s) -> put(label("Version $v", 16, true, C.accent), t = 6, b = 5); put(note(s), b = 8) }; buttons(button("OK") { b.dismiss() }) } }
+            line(R.drawable.ic_doc, "Open-source licences", "zip4j and 7-Zip") { box("Licences") { b -> put(note(LICENCES)); buttons(button("OK") { b.dismiss() }) } }
+        }
+        card {
+            line(R.drawable.ic_phone, "This phone", android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE)
+            lateinit var t: TextView
+            fun size() = io.execute { val n = Thumbs.size(); main.post { t.text = "Thumbnails use ${Fmt.size(n)}. Tap to clear" } }
+            t = line(R.drawable.ic_chart, "App storage", "Counting…") { t.text = "Clearing…"; io.execute { Thumbs.clear(); main.post { size() } } }
+            size()
+        }
+    }
 }

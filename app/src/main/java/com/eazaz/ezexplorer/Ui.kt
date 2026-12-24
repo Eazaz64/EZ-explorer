@@ -41,9 +41,9 @@ val main = Handler(Looper.getMainLooper())
 
 /** Every colour in the app comes from here, so themes can change them in one place. */
 object C {
-    const val GREEN = 0xFF0B6B58.toInt()
-    var dark = false; var accent = 0; var onAccent = 0; var bg = 0; var card = 0; var text = 0; var sub = 0
-    var line = 0; var soft = 0; var sel = 0; var folder = 0; var glyph = 0; var warn = 0
+    /** bar = top bar and page, card = panels and pop-ups. */
+    var dark = false; var accent = 0; var onAccent = 0; var bar = 0; var card = 0; var text = 0; var sub = 0
+    var line = 0; var soft = 0; var sel = 0; var folder = 0; var folderBack = 0; var glyph = 0; var warn = 0
     /** Your background picture, already softened so names stay readable. */
     var photo: android.graphics.Bitmap? = null
     fun mix(a: Int, b: Int, t: Float): Int {
@@ -55,16 +55,16 @@ object C {
     fun readable(c: Int, on: Int, dark: Boolean): Int { var x = c; var n = 0; while (contrast(x, on) < 4.8f && n++ < 20) x = mix(x, if (dark) Color.WHITE else Color.BLACK, .1f); return x }
     fun init(c: Context) {
         dark = when (Prefs.theme) { 1 -> false; 2 -> true; else -> c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
-        fun p(l: String, d: String) = Color.parseColor(if (dark) d else l)
-        bg = p("#F3F6F5", "#0F1513"); card = p("#FFFFFF", "#1A2320"); text = p("#14211E", "#E6EFEC"); sub = p("#566661", "#A3B3AE")
-        line = p("#DFE7E4", "#2C3834"); soft = p("#E9EFED", "#26312D"); warn = p("#C2510C", "#FF9A57")
-        accent = readable(Prefs.accent, card, dark)
-        onAccent = if (contrast(accent, Color.WHITE) >= 4.5f) Color.WHITE else mix(accent, Color.BLACK, .8f)
-        sel = mix(card, accent, if (dark) .28f else .16f); folder = if (dark) mix(accent, Color.BLACK, .22f) else mix(accent, Color.WHITE, .48f); glyph = mix(accent, Color.BLACK, if (dark) .75f else .3f)
+        val p = if (Prefs.tint != 0) paletteFrom(Prefs.tint, dark) else paletteOf(Prefs.palette, dark)
+        bar = p.bar.toInt(); card = p.card.toInt(); text = p.text.toInt(); sub = p.sub.toInt(); line = p.line.toInt()
+        accent = readable(p.accent.toInt(), card, dark); folder = p.folder.toInt(); folderBack = p.back.toInt(); glyph = p.glyph.toInt()
+        onAccent = if (contrast(accent, Color.WHITE) >= 4.5f) Color.WHITE else mix(accent, Color.BLACK, .82f)
+        soft = mix(card, text, if (dark) .09f else .07f); sel = mix(card, accent, if (dark) .26f else .15f)
+        warn = if (dark) 0xFFFF8A65.toInt() else 0xFFB93A12.toInt()
         photo = if (Prefs.photo) Look.load(c) else null
     }
-    val pane get() = if (photo != null) Color.TRANSPARENT else card
-    val home get() = if (photo != null) Color.TRANSPARENT else bg
+    val pane get() = if (photo != null) Color.TRANSPARENT else bar
+    val home get() = if (photo != null) Color.TRANSPARENT else bar
     const val RED = 0xFFB3261E.toInt()
 }
 
@@ -112,7 +112,7 @@ object Look {
             val w = bounds.width().toFloat(); val h = bounds.height().toFloat()
             val k = maxOf(w / b.width, h / b.height)
             m.setScale(k, k); m.postTranslate((w - b.width * k) / 2, (h - b.height * k) / 2)
-            c.drawBitmap(b, m, p); c.drawColor((if (C.dark) 0xC4000000.toInt() else 0xBF000000.toInt()) or (C.card and 0xFFFFFF))
+            c.drawBitmap(b, m, p); c.drawColor((if (C.dark) 0xC4000000.toInt() else 0xBF000000.toInt()) or (C.bar and 0xFFFFFF))
         }
         override fun setAlpha(a: Int) {}
         override fun setColorFilter(f: android.graphics.ColorFilter?) {}
@@ -133,7 +133,11 @@ object Prefs {
     var rows: Int get() = int("rows", 0); set(v) = put("rows", v)
     var listRows: Int get() = int("listRows", 0); set(v) = put("listRows", v)
     var theme: Int get() = int("theme", 0); set(v) = put("theme", v)
-    var accent: Int get() = int("accent", C.GREEN); set(v) = put("accent", v)
+    /** 0 Ember, 1 Midnight, 2 Graphite. A tint (your own colour) goes before it; 0 means none. */
+    var palette: Int get() = int("palette", 0); set(v) = put("palette", v)
+    var tint: Int get() = int("tint", 0); set(v) = put("tint", v)
+    /** 0 off, 1 fast, 2 smooth */
+    var motion: Int get() = int("motion", 1); set(v) = put("motion", v)
     var binDays: Int get() = int("binDays", 30); set(v) = put("binDays", v)
     var photo: Boolean get() = sp.getBoolean("photo", false); set(v) = sp.edit().putBoolean("photo", v).apply()
     var scramble: Boolean get() = sp.getBoolean("scramble", false); set(v) = sp.edit().putBoolean("scramble", v).apply()
@@ -237,7 +241,8 @@ fun Activity.box(title: String, bottom: Boolean = false, dim: Float = if (bottom
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setDimAmount(dim)
         val w = resources.displayMetrics.widthPixels
         setLayout(if (bottom) minOf(w, dp(600)) else minOf(w - dp(40), dp(420)), WRAP)
-        if (bottom) { setGravity(Gravity.BOTTOM); setWindowAnimations(android.R.style.Animation_InputMethod) }
+        if (bottom) setGravity(Gravity.BOTTOM)
+        setWindowAnimations(if (bottom) Motion.sheet else Motion.pop)
         setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
     if (!isFinishing) d.show()
@@ -252,14 +257,14 @@ fun LinearLayout.buttons(vararg b: View) {
 
 fun Activity.menu(title: String, items: List<Triple<Int, String, () -> Unit>>) = box(title, true) { d ->
     items.forEach { (res, s, act) ->
-        put(menuRow(res, s) { d.dismiss(); act() }, h = 50)
+        put(menuRow(res, s) { d.dismiss(); act() }, h = 52)
     }
 }
 fun Context.menuRow(res: Int, s: String, end: String = "", act: () -> Unit) = LinearLayout(this).apply {
     gravity = Gravity.CENTER_VERTICAL; background = press(null, 10); setPadding(dp(4), 0, dp(4), 0); setOnClickListener { act() }
-    put(ImageView(context).apply { setImageDrawable(icon(res, C.accent)) }, 24, 24, r = 16)
+    put(tile(res, 38), 38, 38, r = 14)
     put(label(s, 16), 0, WRAP, 1f)
-    if (end.isNotEmpty()) put(label(end, 14, true, C.warn), WRAP)
+    if (end.isNotEmpty()) put(label(end, 14, true, C.accent), WRAP)
 }
 
 fun Activity.ask(title: String, value: String, ok: String, stemOnly: Boolean = false, done: (String) -> String?) = box(title) { d ->
@@ -279,7 +284,7 @@ fun Activity.screen(title: String, leaving: () -> Boolean = { true }, build: Lin
     val d = object : Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar) {
         @Deprecated("Deprecated in Java") override fun onBackPressed() { if (leaving()) dismiss() }
     }
-    val col = column().apply { setBackgroundColor(C.card) }
+    val col = column().apply { setBackgroundColor(C.bar) }
     val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, dp(8), 0) }
     head.put(iconButton(R.drawable.ic_back, "Back") { if (leaving()) d.dismiss() }, 44, 44)
     head.put(label(title, 18, true).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE }, 0, WRAP, 1f, l = 6)
@@ -287,7 +292,7 @@ fun Activity.screen(title: String, leaving: () -> Boolean = { true }, build: Lin
     col.build(d)
     d.setContentView(col)
     d.window!!.apply {
-        setLayout(FILL, FILL); setBackgroundDrawable(ColorDrawable(C.card)); statusBarColor = C.card; navigationBarColor = C.card
+        setLayout(FILL, FILL); setBackgroundDrawable(ColorDrawable(C.bar)); statusBarColor = C.bar; navigationBarColor = C.bar; setWindowAnimations(Motion.page)
         @Suppress("DEPRECATION")
         decorView.systemUiVisibility = if (C.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)

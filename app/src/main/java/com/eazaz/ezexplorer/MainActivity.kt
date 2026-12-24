@@ -18,7 +18,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 import java.io.File
 import java.text.DateFormat
@@ -71,7 +70,7 @@ class MainActivity : Activity() {
         super.onCreate(b)
         now = this
         Prefs.init(this); C.init(this); Art.clear(); Vols.init(this); Thumbs.init(this)
-        window.statusBarColor = C.card; window.navigationBarColor = C.card
+        window.statusBarColor = C.bar; window.navigationBarColor = C.bar
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = if (C.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         if (b == null) { clip = emptyList(); Vault.lock(); Locked.map.clear() }      // opened fresh
@@ -98,7 +97,7 @@ class MainActivity : Activity() {
     else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     private fun askAccess() {
-        val c = column().apply { gravity = Gravity.CENTER; setBackgroundColor(C.card); setPadding(dp(32), 0, dp(32), 0) }
+        val c = column().apply { gravity = Gravity.CENTER; setBackgroundColor(C.bar); setPadding(dp(32), 0, dp(32), 0) }
         c.put(ImageView(this).apply { setImageDrawable(getDrawable(applicationInfo.icon)) }, 96, 96, b = 20)
         c.put(label("Welcome to EZ Explorer", 24, true).apply { gravity = Gravity.CENTER }, b = 10)
         c.put(label("To show and manage your files, turn on \"All files access\" on the next screen. Your files never leave this phone.", 16, false, C.sub).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f) }, b = 24)
@@ -126,7 +125,7 @@ class MainActivity : Activity() {
 
     private fun build() {
         Vols.init(this)
-        root = FrameLayout(this).apply { background = C.photo?.let { Look.Back(it) } ?: android.graphics.drawable.ColorDrawable(C.card) }
+        root = FrameLayout(this).apply { background = C.photo?.let { Look.Back(it) } ?: android.graphics.drawable.ColorDrawable(C.bar) }
         val col = column()
         top = FrameLayout(this); bottom = FrameLayout(this)
         tabs = LinearLayout(this)
@@ -169,19 +168,21 @@ class MainActivity : Activity() {
     private var count: TextView? = null
 
     private fun normalTop() {
-        top.removeAllViews(); top.setBackgroundColor(C.card); window.statusBarColor = C.card; lightBar(!C.dark)
+        top.removeAllViews(); top.setBackgroundColor(C.bar); window.statusBarColor = C.bar; lightBar(!C.dark)
         val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
         r.put(iconButton(R.drawable.ic_menu, "Menu") { openDrawer() }, 44, 44)
         (tabs.parent as? android.view.ViewGroup)?.removeView(tabs); tabs.removeAllViews()
         for (i in 0 until pager.childCount) tabs.put(tab(i), WRAP, FILL)
         tabs.put(iconButton(R.drawable.ic_plus, "New window", C.sub) { addTab(Vols.main) }, 44, 44, t = 4)
-        val sc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs, FrameLayout.LayoutParams(WRAP, FILL)) }
+        val pill = PillView(this)
+        val under = FrameLayout(this).apply { addView(pill, FrameLayout.LayoutParams(FILL, FILL)); addView(tabs, FrameLayout.LayoutParams(WRAP, FILL)) }
+        val sc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(under, FrameLayout.LayoutParams(WRAP, FILL)) }
         tabScroll = sc
         r.put(sc, 0, FILL, 1f)
         r.put(iconButton(R.drawable.ic_search, "Search") { open("search:" + (files?.takeIf { it.isFolder }?.loc ?: Vols.main)) }, 44, 44)
         r.put(iconButton(R.drawable.ic_more, "More options") { more() }, 44, 44)
         top.addView(r, FrameLayout.LayoutParams(FILL, FILL))
-        sc.post { tabs.getChildAt(pager.at)?.let { sc.smoothScrollTo(it.left - dp(60), 0) } }
+        sc.post { tabs.getChildAt(pager.at)?.let { pill.to(it.left.toFloat(), it.right.toFloat()); sc.smoothScrollTo(it.left - dp(60), 0) } }
     }
 
     private fun lightBar(light: Boolean) {
@@ -191,11 +192,11 @@ class MainActivity : Activity() {
 
     private fun tab(i: Int): View {
         val on = i == pager.at
-        val box = FrameLayout(this).apply { setPadding(dp(11), 0, dp(if (on && i > 0) 0 else 11), 0); setOnClickListener { if (i != pager.at) pager.show(i, true) } }
+        val box = FrameLayout(this).apply { setPadding(dp(14), 0, dp(if (on && i > 0) 4 else 14), 0); setOnClickListener { if (i != pager.at) pager.show(i, true) } }
         val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        r.put(label((pager.getChildAt(i) as Pane).title, 16, on, if (on) C.accent else C.sub).apply { isSingleLine = true; maxWidth = dp(130); ellipsize = android.text.TextUtils.TruncateAt.END }, WRAP)
+        r.put(label((pager.getChildAt(i) as Pane).title, 16, on, if (on) C.onAccent else C.sub).apply { isSingleLine = true; maxWidth = dp(130); ellipsize = android.text.TextUtils.TruncateAt.END }, WRAP)
         if (on && i > 0) r.put(ImageView(this).apply {
-            setImageDrawable(icon(R.drawable.ic_close, C.sub)); setPadding(dp(8), dp(14), dp(8), dp(14)); contentDescription = "Close window"; setOnClickListener { closeTab(i) }
+            setImageDrawable(icon(R.drawable.ic_close, C.onAccent)); setPadding(dp(7), dp(13), dp(7), dp(13)); contentDescription = "Close window"; setOnClickListener { closeTab(i) }
         }, 32, 44)
         box.addView(r, FrameLayout.LayoutParams(WRAP, FILL))
         if (on) box.addView(View(this).apply { background = round(C.accent, 2) }, FrameLayout.LayoutParams(FILL, dp(3), Gravity.BOTTOM).apply { rightMargin = if (i > 0) dp(30) else 0; bottomMargin = dp(5) })
@@ -243,7 +244,7 @@ class MainActivity : Activity() {
     }
     private fun bar(l: List<View>, note: String = "") {
         bottom.removeAllViews()
-        val c = column().apply { setBackgroundColor(C.card) }
+        val c = column().apply { setBackgroundColor(C.bar) }
         c.put(View(this).apply { setBackgroundColor(C.line) }, h = 1)
         if (note.isNotEmpty()) c.put(label(note, 13, true).apply { gravity = Gravity.CENTER; setBackgroundColor(C.sel) }, h = 30)
         val r = LinearLayout(this); l.forEach { r.put(it, 0, 62, 1f) }
@@ -303,7 +304,7 @@ class MainActivity : Activity() {
 
     private fun showOnHome() = box("Show on home", true, 0.12f) { d ->
         HomePane.PANELS.forEach { (k, s) ->
-            put(Switch(context).apply {
+            put(toggle().apply {
                 text = s; textSize = 16f; setTextColor(C.text); isChecked = Prefs.panel(k); minHeight = dp(50)
                 setOnCheckedChangeListener { _, v -> Prefs.panel(k, v); (pager.getChildAt(0) as Pane).reload() }
             }, h = 50)
@@ -397,29 +398,32 @@ class MainActivity : Activity() {
         val shade = View(this).apply { setBackgroundColor(0x66000000); alpha = 0f; setOnClickListener { closeDrawer() } }
         wrap.addView(shade, FrameLayout.LayoutParams(FILL, FILL))
         val c = column().apply { setPadding(dp(16), dp(20), dp(16), dp(20)) }
-        fun go(res: Int, s: String, loc: String, end: String = "") = c.put(menuRow(res, s, end) { closeDrawer(); open(loc) }, h = 52)
-        c.put(label("EZ Explorer", 21, true), l = 4, b = 12)
+        fun go(res: Int, s: String, loc: String, end: String = "") = c.put(menuRow(res, s, end) { closeDrawer(); open(loc) }, h = 54)
+        c.put(row(ImageView(this).apply { setImageDrawable(getDrawable(applicationInfo.icon)); layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)) }, label("EZ Explorer", 21, true).apply { setPadding(dp(14), 0, 0, 0) }), l = 3, b = 14)
         Vols.all.forEachIndexed { i, (p, s) -> val f = File(p); go(if (i == 0) R.drawable.ic_phone else R.drawable.ic_sd, s, p, if (f.totalSpace > 0) "${(f.totalSpace - f.usableSpace) * 100 / f.totalSpace}% full" else "") }
         go(R.drawable.ic_clock, "Recent files", "recent:")
         c.put(View(this).apply { setBackgroundColor(C.line) }, h = 1, t = 10, b = 14)
         c.put(label("Tools", 14, true, C.sub), l = 4, b = 4)
         go(R.drawable.ic_trash, "Recycle bin", "bin:"); go(R.drawable.ic_chart, "Storage analyzer", "size:${Vols.main}"); go(R.drawable.ic_copy, "Duplicate finder", "dup:")
-        c.put(menuRow(R.drawable.ic_image, "Photo Converter") { closeDrawer(); converter(null) }, h = 52)
-        c.put(menuRow(R.drawable.ic_gear, "Settings") { closeDrawer(); settings() }, h = 52)
+        c.put(menuRow(R.drawable.ic_image, "Photo Converter") { closeDrawer(); converter(null) }, h = 54)
+        c.put(menuRow(R.drawable.ic_gear, "Settings") { closeDrawer(); settings() }, h = 54)
         c.put(View(this).apply { setBackgroundColor(C.line) }, h = 1, t = 10, b = 6)
-        c.put(Switch(this).apply {
+        val h = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        h.put(tile(R.drawable.ic_eye, 38), 38, 38, l = 4, r = 14)
+        h.put(toggle().apply {
             text = "Show hidden files"; textSize = 16f; setTextColor(C.text); isChecked = Prefs.hidden
             setOnCheckedChangeListener { _, v -> Prefs.hidden = v; FolderPane.forget(); refresh() }
-        }, h = 52, l = 4, r = 4)
-        val side = android.widget.ScrollView(this).apply { setBackgroundColor(C.card); addView(c); isClickable = true; translationX = -dp(296).toFloat() }
+        }, 0, 54, 1f, r = 4)
+        c.put(h)
+        val side = android.widget.ScrollView(this).apply { background = android.graphics.drawable.GradientDrawable().apply { setColor(C.bar); val q = dp(26).toFloat(); cornerRadii = floatArrayOf(0f, 0f, q, q, q, q, 0f, 0f) }; addView(c); isClickable = true; translationX = -dp(296).toFloat() }
         wrap.addView(side, FrameLayout.LayoutParams(dp(296), FILL))
         root.addView(wrap); drawer = wrap
-        shade.animate().alpha(1f).setDuration(160); side.animate().translationX(0f).setDuration(180)
+        shade.animate().alpha(1f).setDuration(Motion.ms(200)); side.animate().translationX(0f).setDuration(Motion.ms(220)).setInterpolator(Motion.curve)
     }
     private fun closeDrawer() {
         val w = drawer as? FrameLayout ?: return
         drawer = null
-        w.getChildAt(0).animate().alpha(0f).setDuration(140); w.getChildAt(1).animate().translationX(-dp(296).toFloat()).setDuration(150).withEndAction { root.removeView(w) }
+        w.getChildAt(0).animate().alpha(0f).setDuration(Motion.ms(150)); w.getChildAt(1).animate().translationX(-dp(296).toFloat()).setDuration(Motion.ms(170)).withEndAction { root.removeView(w) }
     }
 
     // ---- making and renaming
@@ -486,7 +490,7 @@ class MainActivity : Activity() {
             if (lost > 0) put(label("Careful: for ${Fmt.count(lost, "file")} you ticked every copy, so none would be left.", 15, true, C.warn).apply { setLineSpacing(0f, 1.2f) }, b = 8)
             say(); put(tick("Delete forever") { forever = it; say() })
             buttons(button("Cancel", C.soft, C.text) { d.dismiss() }, button("Delete", C.RED, Color.WHITE) {
-                d.dismiss(); f.clear()
+                d.dismiss(); f.vanish(); f.clear()
                 val p = Progress(Work.DELETE, "Deleting ${Fmt.count(l.size)}")
                 job(p, { if (forever) Ops.erase(l.map { it.file }, p) else toBin(l, p) }) { o ->
                     val sizes = l.associateBy { it.path }
@@ -560,7 +564,7 @@ class MainActivity : Activity() {
         val u = data?.data
         if (code == 7 && result == RESULT_OK && u != null) {
             toast("Setting your background…")
-            io.execute { val ok = Look.set(this, u); main.post { if (ok) { Prefs.photo = true; Prefs.colours.firstOrNull()?.let { Prefs.accent = it }; reopenSettings = true; recreate() } else toast("This picture couldn't be used") } }
+            io.execute { val ok = Look.set(this, u); main.post { if (ok) { Prefs.photo = true; Prefs.colours.firstOrNull()?.let { Prefs.tint = it }; reopenSettings = true; recreate() } else toast("This picture couldn't be used") } }
         }
     }
 
